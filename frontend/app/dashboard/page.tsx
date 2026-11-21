@@ -23,6 +23,7 @@ import AiCommentCard from '@/components/dashboard/AiCommentCard'
 import GrowthReportsCard from '@/components/dashboard/GrowthReportsCard'
 import AnalysisStatusCard from '@/components/dashboard/AnalysisStatusCard'
 import FirstAnalysisSteps from '@/components/dashboard/FirstAnalysisSteps'
+import { RECORDING_GUIDE_ENABLED, RECORDING_GUIDE_PATH } from '@/lib/features'
 import { PACK_OPTIONS } from '@/components/dashboard/constants'
 
 // settings はタブには出さず、上部メニューの「アカウント設定」から開く
@@ -433,6 +434,9 @@ function DashboardContent() {
 
       <footer style={{ borderTop: '0.5px solid var(--border)', background: 'var(--surface)', marginTop: '2rem', padding: '1.5rem' }}>
         <div style={{ maxWidth: 900, margin: '0 auto', display: 'flex', justifyContent: 'center', gap: 20, flexWrap: 'wrap' }}>
+          {RECORDING_GUIDE_ENABLED && (
+            <Link href={RECORDING_GUIDE_PATH} style={{ fontSize: 12, color: 'var(--txt3)', textDecoration: 'underline' }}>録音の準備ガイド</Link>
+          )}
           <Link href="/data-policy" style={{ fontSize: 12, color: 'var(--txt3)', textDecoration: 'underline' }}>データの取り扱い</Link>
           <Link href="/tokusho" style={{ fontSize: 12, color: 'var(--txt3)', textDecoration: 'underline' }}>特定商取引法に基づく表記</Link>
           <Link href="/updates" style={{ fontSize: 12, color: 'var(--txt3)', textDecoration: 'underline' }}>アップデート情報</Link>

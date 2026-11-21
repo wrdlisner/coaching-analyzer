@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Shippori_Mincho } from 'next/font/google'
 import { LightModeGuard } from '@/app/components/LightModeGuard'
+import { RECORDING_GUIDE_ENABLED, RECORDING_GUIDE_PATH } from '@/lib/features'
 
 // 見出し用の明朝体（本文は既存のゴシックのまま）
 const shippori = Shippori_Mincho({
@@ -738,6 +739,11 @@ export default function LandingPage() {
             <Link href="/data-policy" className="underline hover:text-gray-700">
               データの取り扱いについて
             </Link>
+            {RECORDING_GUIDE_ENABLED && (
+              <Link href={RECORDING_GUIDE_PATH} className="underline hover:text-gray-700">
+                録音の準備ガイド
+              </Link>
+            )}
             <Link href="/tokusho" className="underline hover:text-gray-700">
               特定商取引法に基づく表記
             </Link>

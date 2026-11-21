@@ -10,7 +10,9 @@ export const changelog: ChangeEntry[] = [
   {
     // 公開日に合わせて日付を直すこと。
     // 完了・失敗メールを有効にしたら(ANALYSIS_EMAILS_ENABLED=true)、
-    // 「分析の完了・失敗をメールでお知らせ」の1行をここに足す
+    // 「分析の完了・失敗をメールでお知らせ」の1行をここに足す。
+    // 録音の準備ガイドを公開したら(NEXT_PUBLIC_RECORDING_GUIDE_ENABLED=true)、
+    // 「録音の準備ガイドを追加（/guide/recording）」の1行をここに足す
     date: '2026-11-21',
     changes: [
       // 次の2行は「3ステップ案内・サンプルレポート」の分。先の行と別の日に公開するなら、項目を分けること
