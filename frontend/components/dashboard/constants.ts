@@ -28,5 +28,9 @@ export const PACK_OPTIONS: PackOption[] = [
   { pack: '10', label: '10回パック', price: '¥3,500', credits: 10, save: '¥1,500お得' },
 ]
 
+// 登録特典のクレジット数。backend/user_service.py の SIGNUP_BONUS_CREDITS と一致させること
+// (3ステップ案内・サンプルレポートの文言に使う。通常分析は1回1クレジット)
+export const SIGNUP_BONUS_CREDITS = 1
+
 // TODO: 暫定閾値（引き継ぎ書§4）。残高がこの値以下のときだけホームに購入ブロックを表示
 export const LOW_CREDIT_THRESHOLD = 3

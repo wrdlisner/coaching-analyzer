@@ -6,7 +6,11 @@ import { sessions, SessionSummary } from '@/lib/api'
 import { formatDate, formatDuration, normalizeEngine } from '@/lib/format'
 
 // セッション一覧（行クリックでレポートへ・評価モードバッジ・逐語録DLアイコン）
-export default function SessionListSection({ sessionList }: { sessionList: SessionSummary[] }) {
+// hideEmpty: 0件のときに欄ごと出さない（3ステップ案内が出ている間。同じ行き先のボタンが並ぶため）
+export default function SessionListSection({ sessionList, hideEmpty = false }: {
+  sessionList: SessionSummary[]
+  hideEmpty?: boolean
+}) {
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
   const handleDownloadTranscript = async (e: React.MouseEvent, s: SessionSummary) => {
@@ -30,6 +34,8 @@ export default function SessionListSection({ sessionList }: { sessionList: Sessi
       setDownloadingId(null)
     }
   }
+
+  if (hideEmpty && sessionList.length === 0) return null
 
   return (
     <div style={{ marginBottom: '0.75rem' }}>

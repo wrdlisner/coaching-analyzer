@@ -106,6 +106,8 @@ export default function AnalyzePage() {
   const [pollUnstable, setPollUnstable] = useState(false)
   const [completedSessionId, setCompletedSessionId] = useState<string | null>(null)
   const [emailNotifications, setEmailNotifications] = useState(false)
+  // まだ一度も分析が完了していない人か(録音の準備ガイドへの案内を出す)
+  const [firstTimer, setFirstTimer] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   // ポーリングの中から「いま何を表示しているか」を見るための控え
@@ -121,7 +123,10 @@ export default function AnalyzePage() {
       router.push('/login')
       return
     }
-    auth.getMe().then((u) => setCredits(u.credits)).catch(() => router.push('/login'))
+    auth.getMe().then((u) => {
+      setCredits(u.credits)
+      setFirstTimer(u.first_analysis_at === null)
+    }).catch(() => router.push('/login'))
     // 処理中のジョブがあれば、進み具合の表示から再開する
     analyze.getActiveJob().then((res) => {
       setEmailNotifications(res.email_notifications)
@@ -503,6 +508,14 @@ export default function AnalyzePage() {
             <div>
               <h1 className="text-xl font-bold text-gray-900 mb-1">セッション情報・ファイル選択</h1>
               <p className="text-sm text-gray-500">mp3 / mp4 / m4a 形式、最大500MB</p>
+              {firstTimer && RECORDING_GUIDE_ENABLED && (
+                <p className="text-sm text-gray-600 mt-2">
+                  録音がまだの方、ファイルの場所が分からない方は →{' '}
+                  <Link href={RECORDING_GUIDE_PATH} target="_blank" className="text-[var(--purple)] underline">
+                    録音の準備ガイド
+                  </Link>
+                </p>
+              )}
             </div>
 
             {/* Analysis tier */}

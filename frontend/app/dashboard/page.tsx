@@ -22,6 +22,7 @@ import RadarChartSVG from '@/components/dashboard/RadarChartSVG'
 import AiCommentCard from '@/components/dashboard/AiCommentCard'
 import GrowthReportsCard from '@/components/dashboard/GrowthReportsCard'
 import AnalysisStatusCard from '@/components/dashboard/AnalysisStatusCard'
+import FirstAnalysisSteps from '@/components/dashboard/FirstAnalysisSteps'
 import { PACK_OPTIONS } from '@/components/dashboard/constants'
 
 // settings はタブには出さず、上部メニューの「アカウント設定」から開く
@@ -55,6 +56,8 @@ function DashboardContent() {
   const [engineVersion, setEngineVersion] = useState<string | null>(null)
   // 処理中のジョブ・閉じていない失敗(分析画面を閉じたあとでも状況が分かるようにする)
   const [jobInfo, setJobInfo] = useState<ActiveJobResponse | null>(null)
+  // 処理中のジョブの有無を確かめ終えたか(確かめる前に3ステップ案内を出さないため)
+  const [jobChecked, setJobChecked] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem('theme')
@@ -106,7 +109,7 @@ function DashboardContent() {
       }
     }
     load()
-    analyze.getActiveJob().then(setJobInfo).catch(() => {})
+    analyze.getActiveJob().then(setJobInfo).catch(() => {}).finally(() => setJobChecked(true))
     notices.getLatest().then(setNotice).catch(() => {})
     insights.getMe().then(res => setInsight(res.payload)).catch(() => {})
     meta.getEngine().then(res => setEngineVersion(res.engine_version)).catch(() => {})
@@ -114,9 +117,11 @@ function DashboardContent() {
 
   // 分析が完了・失敗した、失敗の表示を閉じた、のあとに取り直す
   // (失敗時はクレジットが返却され、完了時はセッションが増えるため、残高と一覧も取り直す)
+  // ユーザー情報とジョブは同時に差し替える(初回分析の完了直後に、3ステップ案内が一瞬出るのを防ぐ)
   const handleJobChanged = () => {
-    analyze.getActiveJob().then(setJobInfo).catch(() => {})
-    auth.getMe().then(setUser).catch(() => {})
+    Promise.all([auth.getMe(), analyze.getActiveJob()])
+      .then(([userData, jobData]) => { setUser(userData); setJobInfo(jobData) })
+      .catch(() => {})
     sessions.list().then(setSessionList).catch(() => {})
     credits.getHistory().then(setCreditHistory).catch(() => {})
   }
@@ -154,6 +159,14 @@ function DashboardContent() {
   const currentEngineLabel = engineVersion
     ? engineBadgeLabel(user?.icf_level === 'acc' ? 'acc' : 'standard', engineVersion)
     : null
+
+  // 「はじめての分析まで、3ステップ」を出すか。
+  // まだ一度も分析が完了しておらず(first_analysis_at が null)、処理中のジョブも無いときだけ出す。
+  // セッションが保存期間を過ぎて消えた人は first_analysis_at が残るので出ない。
+  // 項目自体が無い応答(バックエンドが古い)のときは出さない
+  const activeJobStatus = jobInfo?.job?.status
+  const jobInProgress = activeJobStatus === 'pending' || activeJobStatus === 'processing'
+  const showFirstSteps = !!user && user.first_analysis_at === null && jobChecked && !jobInProgress
 
   if (loading) {
     return (
@@ -237,6 +250,14 @@ function DashboardContent() {
               onChanged={handleJobChanged}
             />
 
+            {/* はじめての分析まで、3ステップ（未分析の人だけ）。分析の状況カードの下に置く */}
+            {showFirstSteps && user && (
+              <FirstAnalysisSteps
+                credits={user.credits}
+                emailNotifications={jobInfo?.email_notifications ?? false}
+              />
+            )}
+
             {/* おめでとう通知（承認時・初回のみ） */}
             {showMentorCongrats && (
               <div style={{ background: 'var(--teal-l)', border: '1px solid var(--teal)', borderRadius: 'var(--r)', padding: '16px 20px', marginBottom: '1.25rem', display: 'flex', alignItems: 'flex-start', gap: 14 }}>
@@ -314,17 +335,19 @@ function DashboardContent() {
               </div>
             ) : null}
 
-            {/* Hero banner */}
-            <div className="hero">
-              <div>
-                <h2>新しい分析を始める</h2>
-                <p>通常分析 1クレジット・ディープ分析 2クレジット ／ 現在 {user?.credits} クレジット保有</p>
-                <button className="hero-link" onClick={() => setShowCreditGuide(true)}>
-                  クレジットを増やすには？→
-                </button>
+            {/* Hero banner（3ステップ案内が出ている間は出さない。同じ行き先のボタンが並ぶため） */}
+            {!showFirstSteps && (
+              <div className="hero">
+                <div>
+                  <h2>新しい分析を始める</h2>
+                  <p>通常分析 1クレジット・ディープ分析 2クレジット ／ 現在 {user?.credits} クレジット保有</p>
+                  <button className="hero-link" onClick={() => setShowCreditGuide(true)}>
+                    クレジットを増やすには？→
+                  </button>
+                </div>
+                <Link href="/analyze" className="hero-btn">分析を開始</Link>
               </div>
-              <Link href="/analyze" className="hero-btn">分析を開始</Link>
-            </div>
+            )}
 
             {/* 前回からの差分コメント（最新分析分） */}
             <DiffCommentCard sessionList={sessionList} />
@@ -343,7 +366,11 @@ function DashboardContent() {
             )}
 
             {/* Session list */}
-            <SessionListSection sessionList={sessionList} />
+            {/* 未分析の人には「まだ分析したセッションはありません」を出さない（3ステップ案内か、分析中の表示が代わりになる） */}
+            <SessionListSection
+              sessionList={sessionList}
+              hideEmpty={showFirstSteps || (jobInProgress && user?.first_analysis_at === null)}
+            />
 
             {/* クレジット購入（残高が少ないときのみホームに表示。通常はプロフィール側アカウント設定） */}
             {user && user.credits <= LOW_CREDIT_THRESHOLD ? (
