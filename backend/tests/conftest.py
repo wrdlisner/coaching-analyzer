@@ -45,7 +45,9 @@ if TEST_DATABASE_URL:
     os.environ.setdefault("SECRET_KEY", "test-secret-key")
     os.environ["FRONTEND_URL"] = "https://app.test"
     for name in ("RESEND_API_KEY", "ANALYSIS_EMAILS_ENABLED", "ADMIN_NOTIFY_EMAIL",
-                 "REPLY_TO_EMAIL", "RECORDING_GUIDE_ENABLED", "JOB_STUCK_MINUTES"):
+                 "REPLY_TO_EMAIL", "RECORDING_GUIDE_ENABLED", "JOB_STUCK_MINUTES",
+                 "SAMPLE_REPORT_ENABLED", "ONBOARDING_REMINDERS_ENABLED", "REMINDER_SIGNUP_SINCE",
+                 "REACTIVATION_EMAILS_ENABLED", "API_PUBLIC_URL"):
         os.environ.pop(name, None)
 
 

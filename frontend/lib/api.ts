@@ -120,6 +120,8 @@ export interface UserInfo {
   analysis_count: number
   // 初めて分析が完了した時刻。null = 未分析
   first_analysis_at?: string | null
+  // ご案内メール(未分析の方へのご案内など)を受け取る設定か。項目が無い応答は「受け取る」扱い
+  guide_emails?: boolean
   // ログイン方法(設計書② P3)
   has_password?: boolean
   login_methods?: string[]
@@ -150,7 +152,7 @@ export const auth = {
     return apiRequest('GET', '/api/auth/me')
   },
 
-  async updateProfile(data: { name?: string; icf_level?: string }): Promise<UserInfo> {
+  async updateProfile(data: { name?: string; icf_level?: string; guide_emails?: boolean }): Promise<UserInfo> {
     return apiRequest('PATCH', '/api/auth/me', data)
   },
 
@@ -160,6 +162,15 @@ export const auth = {
 
   async resetPassword(token: string, new_password: string): Promise<{ success: boolean }> {
     return apiRequest('POST', '/api/auth/reset-password', { token, new_password })
+  },
+}
+
+// ---- ご案内メールの配信停止(ログイン不要。メールのリンクから開く) ----
+
+export const emailPrefs = {
+  // u: ユーザーID、sig: リンクの署名(どちらもメールのリンクに付いている値)
+  async unsubscribe(u: string, sig: string): Promise<{ success: boolean }> {
+    return apiRequest('POST', '/api/email/unsubscribe', { u, sig })
   },
 }
 

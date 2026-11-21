@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 import models
 import schemas
 import auth as auth_utils
+import email_utils
+import reminder_service
 from database import get_db
 from email_utils import send_mentor_approved_email, send_mentor_rejected_email
 
@@ -358,3 +360,29 @@ def toggle_mentor_active(
     mentor.is_active = not mentor.is_active
     db.commit()
     return {"success": True}
+
+
+# ---- 既存の未分析者への再案内メール(E1・E2) ----
+
+@router.post("/reactivation", response_model=schemas.ReactivationResponse)
+def reactivation(
+    body: schemas.ReactivationRequest,
+    _admin: models.User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """以前登録して未分析のままの人への再案内メール。
+
+    dry_run=true(既定)では送らず、宛先の一覧(E1/E2の別、登録日、保有クレジット)と、
+    対象から外した人を返す。一覧を確認してから dry_run=false で送る。
+    送信済みの人は送信記録で除かれるので、途中で止まっても再実行できる。
+    """
+    if body.limit < 1 or body.limit > 500:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit は 1〜500 で指定してください")
+    if not body.dry_run and not email_utils.reactivation_emails_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="再案内メールの送信は無効です(REACTIVATION_EMAILS_ENABLED が true ではありません)。宛先の確認は dry_run=true で行えます",
+        )
+    return reminder_service.run_reactivation(
+        db, dry_run=body.dry_run, limit=body.limit, registered_before=body.registered_before,
+    )

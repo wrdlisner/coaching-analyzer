@@ -8,6 +8,15 @@ Railway の環境変数に以下を設定してください：
   ANALYSIS_EMAILS_ENABLED - true のときだけ、分析の完了・失敗メールを利用者に送る(既定 false)
   ADMIN_NOTIFY_EMAIL      - 分析失敗・不具合報告の運営通知の宛先(未設定なら送らない)
   RECORDING_GUIDE_ENABLED - true のとき、メールに録音の準備ガイドへのリンクを入れる(既定 false)
+  SAMPLE_REPORT_ENABLED   - false のとき、メールにサンプルレポートへのリンクを入れない(既定 true)
+
+ご案内メール(未分析の人へのリマインド。reminder_service.py):
+  ONBOARDING_REMINDERS_ENABLED - true のときだけ、登録翌日・3日後の案内(R1・R2)を自動で送る(既定 false)
+  REMINDER_SIGNUP_SINCE        - この日時(例 2026-12-05T00:00:00+09:00)以降に登録した人だけが自動送信の対象。
+                                 未設定なら自動送信は動かない
+  REACTIVATION_EMAILS_ENABLED  - true のときだけ、管理者が既存の未分析者への再案内(E1・E2)を送れる(既定 false)
+  API_PUBLIC_URL               - このAPIの公開URL(例 https://api.coachmarks.com)。設定すると、メールソフトの
+                                 「配信停止」ボタン(List-Unsubscribe-Post)が使えるようになる
 """
 
 import html
@@ -52,6 +61,24 @@ def analysis_emails_enabled() -> bool:
 
 def recording_guide_enabled() -> bool:
     return _env_flag("RECORDING_GUIDE_ENABLED", False)
+
+
+def sample_report_enabled() -> bool:
+    return _env_flag("SAMPLE_REPORT_ENABLED", True)
+
+
+def onboarding_reminders_enabled() -> bool:
+    """登録翌日・3日後の案内(R1・R2)を自動で送ってよいか"""
+    return _resend_configured() and _env_flag("ONBOARDING_REMINDERS_ENABLED", False)
+
+
+def reactivation_emails_enabled() -> bool:
+    """既存の未分析者への再案内(E1・E2)を、管理者の操作で送ってよいか"""
+    return _resend_configured() and _env_flag("REACTIVATION_EMAILS_ENABLED", False)
+
+
+def api_public_url() -> Optional[str]:
+    return (os.getenv("API_PUBLIC_URL") or "").strip().rstrip("/") or None
 
 
 def _from_address(from_name: Optional[str]) -> str:

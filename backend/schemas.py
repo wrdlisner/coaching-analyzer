@@ -51,6 +51,8 @@ class UserResponse(BaseModel):
     created_at: UTCDatetime
     # 初めて分析が完了した時刻。null = 未分析
     first_analysis_at: Optional[UTCDatetime] = None
+    # ご案内メール(未分析者へのリマインドなど)を受け取る設定か
+    guide_emails: bool = True
     # ログイン方法(設計書② P3)
     has_password: bool = True
     login_methods: List[str] = []
@@ -77,6 +79,8 @@ class AdminUserResponse(BaseModel):
 class UpdateProfileRequest(BaseModel):
     name: Optional[str] = None
     icf_level: Optional[str] = None
+    # ご案内メールを受け取るか(false で配信停止)
+    guide_emails: Optional[bool] = None
 
 
 class UpdateCreditsRequest(BaseModel):
@@ -346,6 +350,37 @@ class AdminPurchaseResponse(BaseModel):
 
 class SuccessResponse(BaseModel):
     success: bool = True
+
+
+# ---- 既存の未分析者への再案内メール(E1・E2。管理者用) ----
+
+class ReactivationRequest(BaseModel):
+    # true(既定)では送らず、宛先の一覧だけを返す
+    dry_run: bool = True
+    # 1回の実行で送る上限
+    limit: int = 100
+    # この日時より前に登録した人が対象。省略時は REMINDER_SIGNUP_SINCE(未設定なら現在時刻)
+    registered_before: Optional[datetime] = None
+
+
+class ReactivationUser(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    registered_at: UTCDatetime
+    credits: int
+    kind: Optional[str] = None     # reactivation_untried / reactivation_failed
+    label: Optional[str] = None    # E1 / E2
+    reason: Optional[str] = None   # 対象から外した理由(excluded のときだけ)
+
+
+class ReactivationResponse(BaseModel):
+    dry_run: bool
+    registered_before: UTCDatetime
+    targets: List[ReactivationUser]
+    excluded: List[ReactivationUser]
+    sent: dict = {}
+    failed: int = 0
 
 
 # ---- Googleログイン(設計書②) ----

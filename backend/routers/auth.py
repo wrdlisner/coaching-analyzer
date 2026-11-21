@@ -165,6 +165,12 @@ def update_me(
         if icf_level not in ("acc", "pcc", "mcc", "none"):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="icf_level は acc / pcc / mcc / none のいずれかを指定してください")
         current_user.icf_level = icf_level
+    if body.guide_emails is not None:
+        # ご案内メールだけの設定。分析の完了・失敗メールなどの通知には影響しない
+        if body.guide_emails:
+            current_user.email_optout_at = None
+        elif current_user.email_optout_at is None:
+            current_user.email_optout_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(current_user)
     return current_user

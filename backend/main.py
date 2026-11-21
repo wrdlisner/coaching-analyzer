@@ -18,8 +18,12 @@ from sqlalchemy import text
 from database import engine, Base, SessionLocal
 import models  # noqa: F401 - ensure models are registered
 import job_service
+import reminder_service
 
-from routers import auth, auth_google, analyze, sessions, feedback, admin, notices, manager, payments, mentors, insights
+from routers import (
+    auth, auth_google, analyze, sessions, feedback, admin, notices, manager, payments, mentors, insights,
+    email_prefs,
+)
 
 # uvicorn起動前のimport時ログ（CORS設定等）も出力されるようにする
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -64,6 +68,7 @@ app.include_router(manager.router)
 app.include_router(payments.router)
 app.include_router(mentors.router)
 app.include_router(insights.router)
+app.include_router(email_prefs.router)
 
 
 def delete_expired_sessions():
@@ -126,6 +131,14 @@ def sweep_stuck_jobs():
     """止まったジョブの打ち切りと、放置されたアップロード試行の掃除(10分おき)"""
     job_service.fail_interrupted_jobs(older_than_minutes=job_service.job_stuck_minutes())
     job_service.mark_abandoned_attempts()
+
+
+def send_onboarding_reminders():
+    """未分析の人への登録翌日・3日後の案内メール(1日1回)。
+
+    ONBOARDING_REMINDERS_ENABLED と REMINDER_SIGNUP_SINCE が設定されるまでは何も送らない。
+    """
+    reminder_service.send_onboarding_reminders()
 
 
 def _backfill_first_analysis_at():
@@ -192,6 +205,8 @@ def _run_migrations():
         "ALTER TABLE analysis_jobs ADD COLUMN dismissed_at TIMESTAMP",
         "ALTER TABLE analysis_jobs ADD COLUMN reported_at TIMESTAMP",
         "ALTER TABLE analysis_jobs ADD COLUMN refunded_credits INTEGER",
+        # 初回分析までの導線(D): ご案内メールの配信停止(email_log テーブルは create_all で作られる)
+        "ALTER TABLE users ADD COLUMN email_optout_at TIMESTAMP",
     ]
     with engine.connect() as conn:
         for sql in migrations:
@@ -238,6 +253,11 @@ def startup():
     scheduler.add_job(delete_stale_auth_tickets, "cron", hour=2, minute=15)
     # 重なって走らないようにする(1回の実行が長引いても次の回は待たせず飛ばす)
     scheduler.add_job(sweep_stuck_jobs, "interval", minutes=10, max_instances=1, coalesce=True)
+    # ご案内メール: 毎日 00:30 UTC(9:30 JST)。送信のスイッチが入るまでは何もしない
+    scheduler.add_job(
+        send_onboarding_reminders, "cron", hour=0, minute=30, timezone="UTC",
+        max_instances=1, coalesce=True,
+    )
     scheduler.start()
     logger.info("自動削除スケジューラを起動しました（毎日 02:00 UTC）")
 

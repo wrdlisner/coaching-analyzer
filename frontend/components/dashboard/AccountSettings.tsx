@@ -6,8 +6,9 @@ import { REASON_LABELS, reasonBadgeClass } from './constants'
 import CreditPurchaseCard from './CreditPurchaseCard'
 import ReferralCard from './ReferralCard'
 import LoginMethodsCard from './LoginMethodsCard'
+import GuideEmailCard from './GuideEmailCard'
 
-// アカウント設定(上部メニューから開く画面): ログイン方法・クレジット購入・保有クーポン・友達紹介・クレジット履歴
+// アカウント設定(上部メニューから開く画面): ログイン方法・メールの受け取り・クレジット購入・保有クーポン・友達紹介・クレジット履歴
 export default function AccountSettings({ user, couponList, creditHistory, onSelectPack, onUserUpdate }: {
   user: UserInfo
   couponList: CouponInfo[]
@@ -20,6 +21,8 @@ export default function AccountSettings({ user, couponList, creditHistory, onSel
       <h1 id="account-settings-title" style={{ fontSize: 18, fontWeight: 700, color: 'var(--txt)', margin: '0 0 4px' }}>⚙️ アカウント設定</h1>
       <p style={{ fontSize: 12, color: 'var(--txt3)', margin: '0 0 16px' }}>ログイン方法・クレジット購入・クーポン・友達紹介・履歴</p>
       <LoginMethodsCard user={user} onUserUpdate={onUserUpdate} />
+
+      <GuideEmailCard user={user} onUserUpdate={onUserUpdate} />
 
       <CreditPurchaseCard onSelect={onSelectPack} />
 

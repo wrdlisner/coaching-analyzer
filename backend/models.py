@@ -39,6 +39,9 @@ class User(Base):
     # 初めて分析が完了した時刻。「未分析かどうか」はこの列で判定する
     # (sessions は180日で削除されるため、行の有無では判定できない)
     first_analysis_at = Column(DateTime, nullable=True)
+    # ご案内メール(未分析者へのリマインドなど)の配信を停止した時刻。NULL = 受け取る。
+    # 分析の完了・失敗メール、パスワード再設定などの通知には影響させない
+    email_optout_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     sessions = relationship("Session", back_populates="user")
@@ -47,6 +50,11 @@ class User(Base):
     coupons = relationship("Coupon", back_populates="user")
     mentor_profile = relationship("Mentor", back_populates="user", uselist=False)
     identities = relationship("UserIdentity", back_populates="user", cascade="all, delete-orphan")
+
+    @property
+    def guide_emails(self) -> bool:
+        """ご案内メールを受け取る設定か"""
+        return self.email_optout_at is None
 
     @property
     def has_password(self) -> bool:
@@ -158,6 +166,21 @@ class AnalysisJob(Base):
     refunded_credits = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class EmailLog(Base):
+    """ご案内メールの送信記録。同じ人に同じ種別を2回送らないための台帳。
+
+    kind: first_analysis_d1 / first_analysis_d3 / reactivation_untried / reactivation_failed
+    送る前に行を入れ(一意制約で二重送信を防ぐ)、送信に失敗したら行を消す。
+    """
+    __tablename__ = "email_log"
+    __table_args__ = (UniqueConstraint("user_id", "kind", name="uq_email_log_user_kind"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    kind = Column(String(40), nullable=False)
+    sent_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
 class UploadAttempt(Base):
