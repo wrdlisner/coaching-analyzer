@@ -49,6 +49,8 @@ class UserResponse(BaseModel):
     mentor_status: str = "none"
     referral_code: Optional[str]
     created_at: UTCDatetime
+    # 初めて分析が完了した時刻。null = 未分析
+    first_analysis_at: Optional[UTCDatetime] = None
     # ログイン方法(設計書② P3)
     has_password: bool = True
     login_methods: List[str] = []
@@ -145,8 +147,46 @@ class JobAcceptedResponse(BaseModel):
 class JobStatusResponse(BaseModel):
     job_id: UUID
     status: str  # pending | processing | completed | failed
+    stage: Optional[str] = None  # converting | transcribing | analyzing | reporting
     session_id: Optional[UUID] = None
     error_message: Optional[str] = None
+
+
+class ActiveJob(BaseModel):
+    job_id: UUID
+    status: str
+    stage: Optional[str] = None
+    analysis_tier: Optional[str] = None
+    original_filename: Optional[str] = None
+    created_at: UTCDatetime
+    error_message: Optional[str] = None
+    refunded: bool = False
+    session_id: Optional[UUID] = None
+    reported: bool = False
+
+
+class ActiveJobResponse(BaseModel):
+    # 処理中、または閉じていない直近の失敗。無ければ null
+    job: Optional[ActiveJob] = None
+    # 完了・失敗メールを送る設定か(画面の「メールでお知らせします」の出し分け用)
+    email_notifications: bool = False
+
+
+class UploadAttemptCreateRequest(BaseModel):
+    file_ext: Optional[str] = None
+    file_size_bytes: Optional[int] = None
+    analysis_tier: Optional[str] = None
+
+
+class UploadAttemptUpdateRequest(BaseModel):
+    status: str  # 画面から報告できるのは 'failed' だけ
+    error_detail: Optional[str] = None
+
+
+class UploadAttemptResponse(BaseModel):
+    attempt_id: UUID
+    status: str
+    job_id: Optional[UUID] = None
 
 
 # ---- Trends ----

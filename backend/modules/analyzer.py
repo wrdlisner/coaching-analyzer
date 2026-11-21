@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 
 import anthropic
 
@@ -518,6 +519,124 @@ def _repair_json(s: str) -> str:
     return ''.join(out)
 
 
+# 出力のJSONが読めなかったときに、Claude への依頼を出し直す回数の上限(初回を含む)
+MAX_ANALYSIS_ATTEMPTS = 2
+
+
+def _strip_trailing_commas(s: str) -> str:
+    """閉じ括弧の直前に残った余分なカンマ(`,}` `,]`)を取り除く。文字列の中は触らない。"""
+    out: list[str] = []
+    in_string = False
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if in_string:
+            out.append(c)
+            if c == '\\' and i + 1 < n:
+                out.append(s[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+            i += 1
+            continue
+        if c == '"':
+            in_string = True
+            out.append(c)
+            i += 1
+            continue
+        if c == ',':
+            j = i + 1
+            while j < n and s[j] in ' \t\r\n':
+                j += 1
+            if j < n and s[j] in '}]':
+                i += 1  # このカンマは捨てる
+                continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+def _insert_missing_commas(s: str, max_fixes: int = 30) -> str:
+    """行の変わり目で抜けたカンマを補う。
+
+    パーサーが「カンマが必要」と言った位置を見て、直前が値の終わり(`}` `]` `"` 数字・true/false/null)、
+    その位置が次の要素の始まり(`"` `{` `[`)で、あいだに改行があるときだけカンマを入れる。
+    それ以外(文字列の中のクォートなど)は触らず、そのまま返す。
+    """
+    for _ in range(max_fixes):
+        try:
+            json.loads(s, strict=False)
+            return s
+        except json.JSONDecodeError as e:
+            if not e.msg.startswith("Expecting ',' delimiter"):
+                return s
+            pos = e.pos
+            if pos >= len(s) or s[pos] not in '"{[':
+                return s
+            k = pos - 1
+            while k >= 0 and s[k] in ' \t\r\n':
+                k -= 1
+            if k < 0 or s[k] not in '}]"0123456789el' or '\n' not in s[k + 1:pos]:
+                return s
+            s = s[:k + 1] + ',' + s[k + 1:]
+    return s
+
+
+def _parse_analysis_json(json_str: str) -> dict:
+    """Claude の出力をJSONとして読む。読めないときは、よくある崩れ方を順に直して読み直す。
+
+    Claude は稀に、文字列値の中に生の改行やエスケープされていないダブルクォートを出したり、
+    閉じ括弧の前に余分なカンマを付けたり、要素の間のカンマを落としたりする。
+    直しても読めなければ、最初のエラー(元の出力に対するもの)を投げる。
+    """
+    first_error = None
+    candidates = (
+        lambda s: s,
+        _strip_trailing_commas,
+        _repair_json,
+        lambda s: _strip_trailing_commas(_repair_json(s)),
+        lambda s: _insert_missing_commas(_strip_trailing_commas(s)),
+        lambda s: _insert_missing_commas(_strip_trailing_commas(_repair_json(s))),
+    )
+    for fix in candidates:
+        try:
+            return json.loads(fix(json_str), strict=False)
+        except json.JSONDecodeError as e:
+            if first_error is None:
+                first_error = e
+    raise first_error
+
+
+def _redacted_context(doc: str, pos: int, before: int = 200, after: int = 80) -> str:
+    """エラー位置の前後を、内容を伏せて構造だけ残した文字列にする(ログ用)。
+
+    残すのは括弧・カンマ・コロン・クォート・改行と、キー名(`"name":` の形の英字)だけ。
+    それ以外の文字(セッションの発言など)は x に置き換える。
+    """
+    start = max(0, pos - before)
+    snippet = doc[start:pos] + "⟦HERE⟧" + doc[pos:pos + after]
+    keep = [False] * len(snippet)
+    for m in re.finditer(r'"[A-Za-z_][A-Za-z0-9_]*"\s*:', snippet):
+        for idx in range(m.start(), m.end()):
+            keep[idx] = True
+    marker = snippet.find("⟦HERE⟧")
+    for idx in range(marker, marker + len("⟦HERE⟧")):
+        keep[idx] = True
+    out = []
+    for idx, ch in enumerate(snippet):
+        if keep[idx] or ch in '{}[]",:':
+            out.append(ch)
+        elif ch == '\n':
+            out.append('\\n')
+        elif ch in ' \t\r':
+            out.append(' ')
+        else:
+            out.append('x')
+    return re.sub(r'x{2,}', 'x~', re.sub(r' {2,}', ' ', ''.join(out)))
+
+
 # ---------------------------------------------------------------------------
 # メイン分析関数
 # ---------------------------------------------------------------------------
@@ -579,37 +698,47 @@ def analyze_session(
         # ディープ分析では適応的思考を有効化（思考トークンはmax_tokensに含まれる）
         request_kwargs["thinking"] = {"type": "adaptive"}
 
-    # 大きいmax_tokensでもHTTPタイムアウトしないようストリーミングで受信する
-    with client.messages.stream(**request_kwargs) as stream:
-        message = stream.get_final_message()
+    # 出力のJSONが修復しても読めなかったときは、同じ依頼をもう一度だけ出し直す。
+    # (2026-07-15〜11-17 の実績: ディープ分析31件中15件がこの読み取り失敗で終わっていた)
+    result = None
+    for attempt in range(1, MAX_ANALYSIS_ATTEMPTS + 1):
+        # 大きいmax_tokensでもHTTPタイムアウトしないようストリーミングで受信する
+        with client.messages.stream(**request_kwargs) as stream:
+            message = stream.get_final_message()
 
-    logger.info(f"[analyzer] stop_reason={message.stop_reason}, output_tokens={message.usage.output_tokens}")
+        logger.info(
+            f"[analyzer] attempt={attempt}/{MAX_ANALYSIS_ATTEMPTS}, "
+            f"stop_reason={message.stop_reason}, output_tokens={message.usage.output_tokens}"
+        )
 
-    if message.stop_reason == "max_tokens":
-        raise RuntimeError("Claude のレスポンスがトークン上限に達し、JSONが不完全です。セッションを短くして再試行してください。")
+        if message.stop_reason == "max_tokens":
+            raise RuntimeError("Claude のレスポンスがトークン上限に達し、JSONが不完全です。セッションを短くして再試行してください。")
 
-    # thinking ブロックが先頭に来る場合があるため、text ブロックを探して抽出する
-    response_text = next((b.text for b in message.content if b.type == "text"), None)
-    if response_text is None:
-        raise RuntimeError("Claude のレスポンスにテキストが含まれていません。")
+        # thinking ブロックが先頭に来る場合があるため、text ブロックを探して抽出する
+        response_text = next((b.text for b in message.content if b.type == "text"), None)
+        if response_text is None:
+            raise RuntimeError("Claude のレスポンスにテキストが含まれていません。")
 
-    # JSONブロックを抽出
-    if "```json" in response_text:
-        json_str = response_text.split("```json")[1].split("```")[0].strip()
-    elif "```" in response_text:
-        json_str = response_text.split("```")[1].split("```")[0].strip()
-    else:
-        json_str = response_text.strip()
+        # JSONブロックを抽出
+        if "```json" in response_text:
+            json_str = response_text.split("```json")[1].split("```")[0].strip()
+        elif "```" in response_text:
+            json_str = response_text.split("```")[1].split("```")[0].strip()
+        else:
+            json_str = response_text.strip()
 
-    # Claude が稀に文字列値内に生の改行や、エスケープされていないダブルクォートを
-    # 出力するため、strict=False（制御文字許容）→ クォート修復 の順に救済する
-    try:
-        result = json.loads(json_str)
-    except json.JSONDecodeError:
         try:
-            result = json.loads(json_str, strict=False)
-        except json.JSONDecodeError:
-            result = json.loads(_repair_json(json_str), strict=False)
+            result = _parse_analysis_json(json_str)
+            break
+        except json.JSONDecodeError as e:
+            # 原因の特定用に、エラー位置の前後を「構造だけ」残してログに出す
+            # (セッションの内容はログに残さない)
+            logger.warning(
+                f"[analyzer] JSONを読めませんでした (attempt {attempt}/{MAX_ANALYSIS_ATTEMPTS}): "
+                f"{e.msg} line {e.lineno} col {e.colno} / 構造: {_redacted_context(e.doc, e.pos)}"
+            )
+            if attempt == MAX_ANALYSIS_ATTEMPTS:
+                raise RuntimeError("AIの分析結果を正しく受け取れませんでした。") from e
 
     # -----------------------------------------------------------------------
     # マーカー充足率 → スコア の後処理（PCC/ACCとも同一構造なので共通）

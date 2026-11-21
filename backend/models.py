@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Column, String, Integer, Float, Text, LargeBinary,
+    Column, String, Integer, BigInteger, Float, Text, LargeBinary,
     DateTime, ForeignKey, Enum as SAEnum, Boolean, UniqueConstraint
 )
 from sqlalchemy.dialects.postgresql import UUID, JSON, ARRAY
@@ -36,6 +36,9 @@ class User(Base):
     # (パスワード再設定の完了、またはGoogleでの確認済みメール一致で記録する)
     email_verified_at = Column(DateTime, nullable=True)
     signup_method = Column(String(16), nullable=False, default="password")  # password / google
+    # 初めて分析が完了した時刻。「未分析かどうか」はこの列で判定する
+    # (sessions は180日で削除されるため、行の有無では判定できない)
+    first_analysis_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     sessions = relationship("Session", back_populates="user")
@@ -142,6 +145,39 @@ class AnalysisJob(Base):
     )
     session_id = Column(UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
     error_message = Column(Text, nullable=True)
+    # 'standard' / 'deep'。NULL = この列の導入前のジョブ(standard 扱い)
+    analysis_tier = Column(String(16), nullable=True)
+    # 処理中の段階: converting / transcribing / analyzing / reporting
+    stage = Column(String(16), nullable=True)
+    original_filename = Column(String(255), nullable=True)  # 画面・メールでの表示用
+    file_size_bytes = Column(BigInteger, nullable=True)
+    notified_at = Column(DateTime, nullable=True)    # 完了・失敗メールを送った時刻(二重送信の防止)
+    dismissed_at = Column(DateTime, nullable=True)   # 利用者が失敗の表示を閉じた時刻
+    reported_at = Column(DateTime, nullable=True)    # 利用者が「不具合を報告」を押した時刻
+    # 失敗時に返却したクレジット数。NULL = この列の導入前のジョブ(error_message が文言として完結している)
+    refunded_credits = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class UploadAttempt(Base):
+    """アップロードの試行(計測用)。
+
+    サーバーに届く前に切れたアップロードは analysis_jobs に残らないため、
+    画面がアップロードを始める前に1行作り、結果を後から書き込む。
+    """
+    __tablename__ = "upload_attempts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    file_ext = Column(String(8), nullable=True)
+    file_size_bytes = Column(BigInteger, nullable=True)
+    analysis_tier = Column(String(16), nullable=True)
+    # started → accepted(ジョブ作成) / failed(画面がエラーを受け取った) / abandoned(60分たっても started のまま)
+    status = Column(String(16), nullable=False, default="started")
+    error_detail = Column(String(500), nullable=True)  # 画面が受け取ったエラー(HTTPステータスと文言)
+    job_id = Column(UUID(as_uuid=True), nullable=True)  # 受付できた場合の analysis_jobs.id
+    reported_at = Column(DateTime, nullable=True)       # 利用者が「不具合を報告」を押した時刻
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 

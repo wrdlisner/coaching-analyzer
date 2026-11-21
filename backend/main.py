@@ -17,6 +17,7 @@ from pathlib import Path
 from sqlalchemy import text
 from database import engine, Base, SessionLocal
 import models  # noqa: F401 - ensure models are registered
+import job_service
 
 from routers import auth, auth_google, analyze, sessions, feedback, admin, notices, manager, payments, mentors, insights
 
@@ -24,7 +25,7 @@ from routers import auth, auth_google, analyze, sessions, feedback, admin, notic
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Coaching Analyzer API", version="1.2.0")
+app = FastAPI(title="Coaching Analyzer API", version="1.3.0")
 
 # CORS middleware
 # Note: allow_credentials=True requires explicit origins (not "*")
@@ -112,32 +113,49 @@ def delete_stale_auth_tickets():
 
 
 def _fail_stale_jobs():
-    """再デプロイ・クラッシュで中断されたジョブをfailedにし、クレジットを返金する。
+    """再デプロイ・クラッシュで中断されたジョブをfailedにし、クレジットを返却する(起動時)。
 
     バックグラウンドタスクはプロセスと共に消えるため、起動時点で
     pending/processingのまま残っているジョブは再開不能。
+    返却数・文言・メール送信は job_service に集めてある。
     """
-    db = SessionLocal()
-    try:
-        stale_jobs = db.query(models.AnalysisJob).filter(
-            models.AnalysisJob.status.in_(["pending", "processing"])
-        ).all()
-        for job in stale_jobs:
-            job.status = "failed"
-            job.error_message = "サーバーの再起動により分析が中断されました。クレジットは返金済みです。お手数ですが再度アップロードしてください。"
-            job.updated_at = datetime.now(timezone.utc)
-            user = db.query(models.User).filter(models.User.id == job.user_id).first()
-            if user:
-                user.credits += 1
-                db.add(models.Credit(user_id=job.user_id, amount=1, reason="refund"))
-        if stale_jobs:
-            db.commit()
-            logger.info(f"中断されたジョブ {len(stale_jobs)} 件をfailedにして返金しました")
-    except Exception as e:
-        logger.error(f"中断ジョブの復旧処理エラー: {e}")
-        db.rollback()
-    finally:
-        db.close()
+    job_service.fail_interrupted_jobs()
+
+
+def sweep_stuck_jobs():
+    """止まったジョブの打ち切りと、放置されたアップロード試行の掃除(10分おき)"""
+    job_service.fail_interrupted_jobs(older_than_minutes=job_service.job_stuck_minutes())
+    job_service.mark_abandoned_attempts()
+
+
+def _backfill_first_analysis_at():
+    """users.first_analysis_at が空の既存ユーザーを、残っている記録から埋める。
+
+    sessions.created_at と、完了した analysis_jobs の updated_at のうち最も古いものを入れる。
+    first_analysis_at IS NULL の行だけが対象なので、何度走っても結果は同じ。
+    どちらの記録も無く credits の消費記録だけがある人は、ここでは埋めない
+    (scripts/backfill_first_analysis_from_credits.py で一覧を確認してから埋める)。
+    """
+    sql = """
+        UPDATE users u SET first_analysis_at = x.first_at
+        FROM (
+            SELECT user_id, min(t) AS first_at FROM (
+                SELECT user_id, created_at AS t FROM sessions
+                UNION ALL
+                SELECT user_id, updated_at AS t FROM analysis_jobs WHERE status = 'completed'
+            ) s GROUP BY user_id
+        ) x
+        WHERE u.id = x.user_id AND u.first_analysis_at IS NULL
+    """
+    with engine.connect() as conn:
+        try:
+            result = conn.execute(text(sql))
+            conn.commit()
+            if result.rowcount:
+                logger.info(f"first_analysis_at を {result.rowcount} 人分埋めました")
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"first_analysis_at の埋め戻しエラー: {e}")
 
 
 def _run_migrations():
@@ -164,6 +182,16 @@ def _run_migrations():
         "ALTER TABLE users ADD COLUMN signup_method VARCHAR(16) NOT NULL DEFAULT 'password'",
         # メールアドレスは小文字で統一する(2026-10-16 本番で大文字小文字違いの重複0件を確認済み)
         "UPDATE users SET email = lower(email) WHERE email <> lower(email)",
+        # 初回分析までの導線(A): 失敗表示・完了メール・アップロード試行の計測
+        "ALTER TABLE users ADD COLUMN first_analysis_at TIMESTAMP",
+        "ALTER TABLE analysis_jobs ADD COLUMN analysis_tier VARCHAR(16)",
+        "ALTER TABLE analysis_jobs ADD COLUMN stage VARCHAR(16)",
+        "ALTER TABLE analysis_jobs ADD COLUMN original_filename VARCHAR(255)",
+        "ALTER TABLE analysis_jobs ADD COLUMN file_size_bytes BIGINT",
+        "ALTER TABLE analysis_jobs ADD COLUMN notified_at TIMESTAMP",
+        "ALTER TABLE analysis_jobs ADD COLUMN dismissed_at TIMESTAMP",
+        "ALTER TABLE analysis_jobs ADD COLUMN reported_at TIMESTAMP",
+        "ALTER TABLE analysis_jobs ADD COLUMN refunded_credits INTEGER",
     ]
     with engine.connect() as conn:
         for sql in migrations:
@@ -202,11 +230,14 @@ def startup():
     """Create all database tables on startup"""
     Base.metadata.create_all(bind=engine)
     _run_migrations()
+    _backfill_first_analysis_at()
     _fail_stale_jobs()
 
     scheduler = BackgroundScheduler()
     scheduler.add_job(delete_expired_sessions, "cron", hour=2, minute=0)
     scheduler.add_job(delete_stale_auth_tickets, "cron", hour=2, minute=15)
+    # 重なって走らないようにする(1回の実行が長引いても次の回は待たせず飛ばす)
+    scheduler.add_job(sweep_stuck_jobs, "interval", minutes=10, max_instances=1, coalesce=True)
     scheduler.start()
     logger.info("自動削除スケジューラを起動しました（毎日 02:00 UTC）")
 

@@ -4,8 +4,8 @@ import { useEffect, useState, Suspense } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
-  auth, sessions, credits, coupons, notices, payments, insights, meta, removeToken,
-  UserInfo, SessionSummary, CreditRecord, Notice, CouponInfo, ProfileInsightPayload,
+  auth, sessions, credits, coupons, notices, payments, insights, meta, analyze, removeToken,
+  UserInfo, SessionSummary, CreditRecord, Notice, CouponInfo, ProfileInsightPayload, ActiveJobResponse,
 } from '@/lib/api'
 import { engineBadgeLabel } from '@/lib/format'
 import { LOW_CREDIT_THRESHOLD } from '@/components/dashboard/constants'
@@ -21,6 +21,7 @@ import PersonCard from '@/components/dashboard/PersonCard'
 import RadarChartSVG from '@/components/dashboard/RadarChartSVG'
 import AiCommentCard from '@/components/dashboard/AiCommentCard'
 import GrowthReportsCard from '@/components/dashboard/GrowthReportsCard'
+import AnalysisStatusCard from '@/components/dashboard/AnalysisStatusCard'
 import { PACK_OPTIONS } from '@/components/dashboard/constants'
 
 // settings はタブには出さず、上部メニューの「アカウント設定」から開く
@@ -52,6 +53,8 @@ function DashboardContent() {
   const [showMentorCongrats, setShowMentorCongrats] = useState(false)
   const [insight, setInsight] = useState<ProfileInsightPayload | null>(null)
   const [engineVersion, setEngineVersion] = useState<string | null>(null)
+  // 処理中のジョブ・閉じていない失敗(分析画面を閉じたあとでも状況が分かるようにする)
+  const [jobInfo, setJobInfo] = useState<ActiveJobResponse | null>(null)
 
   useEffect(() => {
     const stored = localStorage.getItem('theme')
@@ -103,10 +106,20 @@ function DashboardContent() {
       }
     }
     load()
+    analyze.getActiveJob().then(setJobInfo).catch(() => {})
     notices.getLatest().then(setNotice).catch(() => {})
     insights.getMe().then(res => setInsight(res.payload)).catch(() => {})
     meta.getEngine().then(res => setEngineVersion(res.engine_version)).catch(() => {})
   }, [router])
+
+  // 分析が完了・失敗した、失敗の表示を閉じた、のあとに取り直す
+  // (失敗時はクレジットが返却され、完了時はセッションが増えるため、残高と一覧も取り直す)
+  const handleJobChanged = () => {
+    analyze.getActiveJob().then(setJobInfo).catch(() => {})
+    auth.getMe().then(setUser).catch(() => {})
+    sessions.list().then(setSessionList).catch(() => {})
+    credits.getHistory().then(setCreditHistory).catch(() => {})
+  }
 
   const handleDismissNotice = async () => {
     if (notice) {
@@ -216,6 +229,13 @@ function DashboardContent() {
                 <button className="notif-close" onClick={handleDismissNotice} aria-label="閉じる">✕</button>
               </div>
             )}
+
+            {/* 分析の状況（処理中・失敗）。お知らせバナーの直下に置く */}
+            <AnalysisStatusCard
+              job={jobInfo?.job ?? null}
+              emailNotifications={jobInfo?.email_notifications ?? false}
+              onChanged={handleJobChanged}
+            />
 
             {/* おめでとう通知（承認時・初回のみ） */}
             {showMentorCongrats && (

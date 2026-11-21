@@ -115,7 +115,11 @@ export interface UserInfo {
   mentor_status: string
   referral_code: string | null
   created_at: string
+  // 管理者用の一覧(/api/admin/users)でだけ返る。/api/auth/me には含まれないので、
+  // 「分析したことがあるか」の判定には first_analysis_at を使うこと
   analysis_count: number
+  // 初めて分析が完了した時刻。null = 未分析
+  first_analysis_at?: string | null
   // ログイン方法(設計書② P3)
   has_password?: boolean
   login_methods?: string[]
@@ -342,30 +346,181 @@ export interface JobAcceptedResponse {
   job_id: string
 }
 
+export type JobStatus = 'pending' | 'processing' | 'completed' | 'failed'
+export type JobStage = 'converting' | 'transcribing' | 'analyzing' | 'reporting'
+
 export interface JobStatusResponse {
   job_id: string
-  status: 'pending' | 'processing' | 'completed' | 'failed'
+  status: JobStatus
+  stage: JobStage | null
   session_id: string | null
   error_message: string | null
 }
 
 export type AnalysisTier = 'standard' | 'deep'
 
+// 処理中のジョブ、または閉じていない直近の失敗
+export interface ActiveJob {
+  job_id: string
+  status: JobStatus
+  stage: JobStage | null
+  analysis_tier: AnalysisTier | null
+  original_filename: string | null
+  created_at: string
+  error_message: string | null
+  refunded: boolean
+  session_id: string | null
+  reported: boolean
+}
+
+export interface ActiveJobResponse {
+  job: ActiveJob | null
+  // 完了・失敗メールを送る設定か(「メールでお知らせします」の出し分けに使う)
+  email_notifications: boolean
+}
+
+export interface UploadAttempt {
+  attempt_id: string
+  status: 'started' | 'accepted' | 'failed' | 'abandoned'
+  job_id: string | null
+}
+
+// アップロード(POST /api/analyze)が失敗した理由。画面の文言は呼び出し側で決める
+//   network:      通信が切れた・応答が無い(サーバーに届いたかは分からない)
+//   too_large:    手前のプロキシがサイズで拒否した(413)
+//   rejected:     サーバーが理由つきで断った(400 拡張子・サイズ / 402 クレジット不足)。detail をそのまま出す
+//   server:       5xx など
+//   unauthorized: ログイン切れ(ログイン画面へ移動済み)
+export type UploadErrorKind = 'network' | 'too_large' | 'rejected' | 'server' | 'unauthorized'
+
+export class UploadError extends Error {
+  kind: UploadErrorKind
+  status: number
+  detail: string | null
+
+  constructor(kind: UploadErrorKind, status: number, detail: string | null = null) {
+    super(detail || `upload ${kind} (${status})`)
+    this.name = 'UploadError'
+    this.kind = kind
+    this.status = status
+    this.detail = detail
+  }
+}
+
+function parseDetail(text: string): string | null {
+  try {
+    const detail = JSON.parse(text)?.detail
+    return typeof detail === 'string' && detail ? detail : null
+  } catch {
+    return null
+  }
+}
+
+// fetch はアップロードの進み具合を取れないため、XMLHttpRequest で送る
+function uploadForm<T>(
+  path: string,
+  formData: FormData,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `${API_URL}${path}`)
+    const token = getToken()
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded, e.total)
+      }
+    }
+    xhr.onload = () => {
+      const { status } = xhr
+      if (status >= 200 && status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as T)
+        } catch {
+          // 受付はされたが応答が読めない。呼び出し側がジョブの有無を確かめる
+          reject(new UploadError('network', status))
+        }
+        return
+      }
+      if (status === 401) {
+        removeToken()
+        window.location.href = '/login'
+        reject(new UploadError('unauthorized', status))
+        return
+      }
+      if (status === 413) {
+        reject(new UploadError('too_large', status))
+        return
+      }
+      const detail = parseDetail(xhr.responseText)
+      if (status >= 400 && status < 500 && detail) {
+        reject(new UploadError('rejected', status, detail))
+        return
+      }
+      reject(new UploadError('server', status, detail))
+    }
+    xhr.onerror = () => reject(new UploadError('network', 0))
+    xhr.onabort = () => reject(new UploadError('network', 0))
+    xhr.ontimeout = () => reject(new UploadError('network', 0))
+    xhr.send(formData)
+  })
+}
+
 export const analyze = {
   async submitAnalysis(
     file: File,
     sessionType: 'initial' | 'follow_up' = 'initial',
     analysisTier: AnalysisTier = 'standard',
+    options: { attemptId?: string | null; onProgress?: (loaded: number, total: number) => void } = {},
   ): Promise<JobAcceptedResponse> {
     const formData = new FormData()
     formData.append('file', file)
     formData.append('session_type', sessionType)
     formData.append('analysis_tier', analysisTier)
-    return apiRequest('POST', '/api/analyze', formData, true)
+    if (options.attemptId) formData.append('attempt_id', options.attemptId)
+    return uploadForm('/api/analyze', formData, options.onProgress)
   },
 
   async getJobStatus(jobId: string): Promise<JobStatusResponse> {
     return apiRequest('GET', `/api/analyze/status/${jobId}`)
+  },
+
+  async getActiveJob(): Promise<ActiveJobResponse> {
+    return apiRequest('GET', '/api/analyze/jobs/active')
+  },
+
+  async dismissJob(jobId: string): Promise<{ success: boolean }> {
+    return apiRequest('POST', `/api/analyze/jobs/${jobId}/dismiss`)
+  },
+
+  async reportJob(jobId: string): Promise<{ success: boolean }> {
+    return apiRequest('POST', `/api/analyze/jobs/${jobId}/report`)
+  },
+
+  // アップロードの試行の記録(計測用)。失敗しても画面の動作には影響させないこと
+  async createAttempt(data: {
+    file_ext: string | null
+    file_size_bytes: number
+    analysis_tier: AnalysisTier
+  }): Promise<UploadAttempt> {
+    return apiRequest('POST', '/api/analyze/attempts', data)
+  },
+
+  async getAttempt(attemptId: string): Promise<UploadAttempt> {
+    return apiRequest('GET', `/api/analyze/attempts/${attemptId}`)
+  },
+
+  async markAttemptFailed(attemptId: string, errorDetail: string): Promise<UploadAttempt> {
+    return apiRequest('PATCH', `/api/analyze/attempts/${attemptId}`, {
+      status: 'failed',
+      error_detail: errorDetail,
+    })
+  },
+
+  async reportAttempt(attemptId: string): Promise<{ success: boolean }> {
+    return apiRequest('POST', `/api/analyze/attempts/${attemptId}/report`)
   },
 }
 

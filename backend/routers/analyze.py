@@ -5,11 +5,16 @@ import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File, Form, status
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
+import email_utils
+import job_service
 import models
 import schemas
 import auth as auth_utils
@@ -28,6 +33,11 @@ ANALYSIS_TIERS = {
     "standard": {"label": "通常分析", "model": "claude-sonnet-4-6", "credits": 1, "deep": False},
     "deep": {"label": "ディープ分析", "model": "claude-opus-4-8", "credits": 2, "deep": True},
 }
+# 失敗時に返却する数は job_service 側で analysis_tier から決める。ここの credits と必ず一致させる
+assert all(job_service.TIER_CREDITS.get(k) == v["credits"] for k, v in ANALYSIS_TIERS.items())
+
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -64,21 +74,37 @@ def _run_analysis(job_id: UUID, user_id: UUID, input_path: Path, suffix: str, se
     mp3_path = None
     is_temp_mp3 = False
     tier = ANALYSIS_TIERS.get(analysis_tier, ANALYSIS_TIERS["standard"])
+    completed = False
+
+    def cleanup():
+        """アップロードされた音声と変換後の一時ファイルを消す(何度呼んでもよい)"""
+        for path, is_ours in ((mp3_path, is_temp_mp3), (input_path, True)):
+            try:
+                if is_ours and path and path.exists():
+                    path.unlink()
+            except OSError:
+                logger.warning(f"[job {job_id}] 一時ファイルの削除に失敗: {path}", exc_info=True)
+
+    def set_stage(stage: str):
+        job.stage = stage
+        job.updated_at = datetime.now(timezone.utc)
+        db.commit()
 
     try:
         # ジョブを processing に更新
         job = db.query(models.AnalysisJob).filter(models.AnalysisJob.id == job_id).first()
-        if not job:
+        if not job or job.status != "pending":
+            # 受付直後に打ち切られた等。処理しない(返却は打ち切り側で済んでいる)
             return
         job.status = "processing"
-        job.updated_at = datetime.now(timezone.utc)
-        db.commit()
+        set_stage("converting")
 
         # Convert to mp3 if needed
         from modules.converter import convert_to_mp3
         mp3_path, is_temp_mp3 = convert_to_mp3(input_path)
 
         # Transcribe
+        set_stage("transcribing")
         from modules.transcriber import transcribe
         transcription = transcribe(mp3_path)
 
@@ -100,6 +126,7 @@ def _run_analysis(job_id: UUID, user_id: UUID, input_path: Path, suffix: str, se
         )
         prev_summary = _build_prev_summary(prev) if prev else None
 
+        set_stage("analyzing")
         is_follow_up = session_type == "follow_up"
         analysis = analyze_session(
             transcription["utterances"],
@@ -111,6 +138,7 @@ def _run_analysis(job_id: UUID, user_id: UUID, input_path: Path, suffix: str, se
         )
 
         # Generate PDF
+        set_stage("reporting")
         from modules.analyzer import EVAL_MODE_LABELS
         engine_label = f"{EVAL_MODE_LABELS.get(evaluation_mode, evaluation_mode)} · v{ENGINE_VERSION}"
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -171,22 +199,51 @@ def _run_analysis(job_id: UUID, user_id: UUID, input_path: Path, suffix: str, se
         db.add(session)
         db.flush()
 
-        # ジョブを completed に更新
+        # ジョブを completed に更新。行をロックして、打ち切りと重ならないようにする
+        now = datetime.now(timezone.utc)
+        job = (
+            db.query(models.AnalysisJob)
+            .filter(models.AnalysisJob.id == job_id)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+        if job.status == "failed":
+            # 打ち切り(返却済み)のあとで処理が完走した。結果は保存して completed に上書きする。
+            # クレジットの再徴収はしない。失敗メールは送信済みなので、完了メールを送れるよう印を外す
+            logger.warning(
+                f"[job {job_id}] 打ち切り後に分析が完走しました。completed に上書きします"
+                f"(返却済み {job.refunded_credits} クレジットは再徴収しません)"
+            )
+            job.error_message = None
+            job.notified_at = None
         job.status = "completed"
+        job.stage = None
         job.session_id = session.id
-        job.updated_at = datetime.now(timezone.utc)
-        db.commit()
+        job.updated_at = now
 
-        logger.info(f"[job {job_id}] completed: session_id={session.id}")
+        # 初回の分析完了を記録する(sessions は180日で消えるため、判定はこの列で行う)
+        is_first = bool(
+            db.query(models.User)
+            .filter(models.User.id == user_id, models.User.first_analysis_at == None)  # noqa: E711
+            .update({models.User.first_analysis_at: now}, synchronize_session=False)
+        )
+        db.commit()
+        completed = True
+
+        logger.info(f"[job {job_id}] completed: session_id={session.id} first={is_first}")
+
+        # 音声を消してから完了メールを送る(本文に「音声ファイルは削除済み」と書くため)
+        cleanup()
+        job_service.notify_user_job_result(job_id, is_first=is_first)
 
         # 初回分析完了時：紹介者に+1クレジット付与
         # レポート保存とは別トランザクションにする（付与失敗が完了済み分析を
         # 巻き込んでロールバックさせないため）
+        # 「初回」は first_analysis_at が今回入ったかどうかで判定する
+        # (セッション数で数えると、180日で消えたあとに再付与されうる)
         try:
-            session_count = db.query(models.Session).filter(
-                models.Session.user_id == user_id
-            ).count()
-            if session_count == 1 and user.referred_by:
+            if is_first and user.referred_by:
                 referrer = db.query(models.User).filter(models.User.id == user.referred_by).first()
                 if referrer:
                     referrer.credits += 1
@@ -244,40 +301,58 @@ def _run_analysis(job_id: UUID, user_id: UUID, input_path: Path, suffix: str, se
 
     except Exception as e:
         logger.error(f"[job {job_id}] failed: {e}", exc_info=True)
-        # ValueError/RuntimeErrorは各モジュールが投げるユーザー向けメッセージ。
-        # それ以外（DBエラー等）は内部情報を含むため汎用メッセージに置き換える
-        if isinstance(e, (ValueError, RuntimeError)):
-            user_message = str(e)
-        else:
-            user_message = "分析処理中に予期しないエラーが発生しました。クレジットは返金済みです。時間をおいて再度お試しください。"
-        try:
-            db.rollback()
-            job = db.query(models.AnalysisJob).filter(models.AnalysisJob.id == job_id).first()
-            if job:
-                job.status = "failed"
-                job.error_message = user_message
-                job.updated_at = datetime.now(timezone.utc)
-
-            # 受付時に減算したクレジットを返金する（ティアに応じた消費分）
-            user = db.query(models.User).filter(models.User.id == user_id).first()
-            if user:
-                user.credits += tier["credits"]
-                db.add(models.Credit(user_id=user_id, amount=tier["credits"], reason="refund"))
-            db.commit()
-        except Exception:
-            logger.error(f"[job {job_id}] failed-state更新/返金に失敗", exc_info=True)
+        db.rollback()
+        if completed:
+            # 結果の保存後(通知など)の失敗。分析自体は完了しているので failed にしない
+            return
+        cleanup()
+        # failed への更新・返却・失敗メール・運営通知。利用者向けの理由は job_service が決める
+        # (打ち切りと重なった場合は、先に処理した側だけが返却する)
+        job_service.fail_and_notify(
+            job_id,
+            job_service.reason_for_exception(e),
+            detail=f"{type(e).__name__}: {e}",
+        )
     finally:
         db.close()
-        # クリーンアップ
-        if is_temp_mp3 and mp3_path and mp3_path.exists():
-            mp3_path.unlink()
-        if input_path.exists():
-            input_path.unlink()
+        cleanup()
 
 
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+class _UploadTooLarge(Exception):
+    pass
+
+
+def _save_upload(src, dst_path: Path, limit: int) -> int:
+    """アップロードされたファイルを1MBずつ一時ファイルに書き、サイズを数える。
+
+    ファイル全体をメモリに読まない(最大500MBをメモリに載せるとプロセスが落ちうる)。
+    limit を超えた時点で打ち切る。
+    """
+    total = 0
+    with open(dst_path, "wb") as out:
+        while True:
+            chunk = src.read(UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise _UploadTooLarge()
+            out.write(chunk)
+    return total
+
+
+def _parse_uuid(value: Optional[str]) -> Optional[UUID]:
+    if not value:
+        return None
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
 
 @router.post("/analyze", response_model=schemas.JobAcceptedResponse, status_code=202)
 async def analyze_audio(
@@ -285,6 +360,7 @@ async def analyze_audio(
     file: UploadFile = File(...),
     session_type: str = Form("initial"),
     analysis_tier: str = Form("standard"),
+    attempt_id: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(auth_utils.get_current_user),
 ):
@@ -308,23 +384,36 @@ async def analyze_audio(
         )
 
     # ファイルサイズチェック（フロントエンドと同じ500MB上限をサーバー側でも強制）
-    content = await file.read()
-    if len(content) > 500 * 1024 * 1024:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="ファイルサイズは500MB以下にしてください",
-        )
+    too_large = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="ファイルサイズは500MB以下にしてください",
+    )
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise too_large
 
-    # アップロードファイルを永続的な一時ファイルに保存
+    # アップロードファイルを永続的な一時ファイルに保存(1MBずつ。メモリには全体を載せない)
     tmp_input = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
-    tmp_input.write(content)
     tmp_input.close()
     input_path = Path(tmp_input.name)
+    try:
+        file_size = await run_in_threadpool(_save_upload, file.file, input_path, MAX_UPLOAD_BYTES)
+    except _UploadTooLarge:
+        input_path.unlink(missing_ok=True)
+        raise too_large
+    except Exception:
+        input_path.unlink(missing_ok=True)
+        raise
+    if file_size == 0:
+        input_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ファイルが空です。別のファイルでお試しください",
+        )
 
     try:
         # クレジットを受付時に原子的に減算する
         # （残高チェックと減算を1つのUPDATEで行い、同時アップロードによる二重消費を防ぐ。
-        #   分析失敗時は _run_analysis 内で返金する）
+        #   分析失敗時は job_service.fail_job で返却する）
         cost = tier["credits"]
         updated = (
             db.query(models.User)
@@ -342,7 +431,13 @@ async def analyze_audio(
         db.add(models.Credit(user_id=current_user.id, amount=-cost, reason="analysis"))
 
         # ジョブをDBに登録
-        job = models.AnalysisJob(user_id=current_user.id, status="pending")
+        job = models.AnalysisJob(
+            user_id=current_user.id,
+            status="pending",
+            analysis_tier=analysis_tier,
+            original_filename=filename[:255],
+            file_size_bytes=file_size,
+        )
         db.add(job)
         db.commit()
         db.refresh(job)
@@ -350,6 +445,26 @@ async def analyze_audio(
         db.rollback()
         input_path.unlink(missing_ok=True)
         raise
+
+    # アップロード試行の記録を「受付済み」にする(計測用。失敗しても受付には影響させない)
+    attempt_uuid = _parse_uuid(attempt_id)
+    if attempt_uuid:
+        try:
+            db.query(models.UploadAttempt).filter(
+                models.UploadAttempt.id == attempt_uuid,
+                models.UploadAttempt.user_id == current_user.id,
+            ).update(
+                {
+                    models.UploadAttempt.status: "accepted",
+                    models.UploadAttempt.job_id: job.id,
+                    models.UploadAttempt.updated_at: datetime.now(timezone.utc),
+                },
+                synchronize_session=False,
+            )
+            db.commit()
+        except Exception:
+            logger.warning(f"[analyze] attempt {attempt_id} の更新に失敗", exc_info=True)
+            db.rollback()
 
     # バックグラウンドタスクとして分析を起動
     background_tasks.add_task(
@@ -362,7 +477,7 @@ async def analyze_audio(
         analysis_tier=analysis_tier,
     )
 
-    logger.info(f"[analyze] job {job.id} queued")
+    logger.info(f"[analyze] job {job.id} queued ({file_size} bytes)")
     return schemas.JobAcceptedResponse(job_id=job.id)
 
 
@@ -372,17 +487,218 @@ def get_job_status(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(auth_utils.get_current_user),
 ):
-    job = db.query(models.AnalysisJob).filter(
-        models.AnalysisJob.id == job_id,
-        models.AnalysisJob.user_id == current_user.id,
-    ).first()
-
-    if not job:
-        raise HTTPException(status_code=404, detail="ジョブが見つかりません")
-
+    job = _get_own_job(db, job_id, current_user)
     return schemas.JobStatusResponse(
         job_id=job.id,
         status=job.status,
+        stage=job.stage if job.status in job_service.ACTIVE_STATUSES else None,
         session_id=job.session_id,
-        error_message=job.error_message,
+        error_message=job_service.display_error_message(job),
     )
+
+
+# ---------------------------------------------------------------------------
+# 自分のジョブの状況(ページを閉じても、処理中・失敗が分かるようにする)
+# ---------------------------------------------------------------------------
+
+def _get_own_job(db: Session, job_id: UUID, user: models.User) -> models.AnalysisJob:
+    job = db.query(models.AnalysisJob).filter(
+        models.AnalysisJob.id == job_id,
+        models.AnalysisJob.user_id == user.id,
+    ).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="ジョブが見つかりません")
+    return job
+
+
+@router.get("/analyze/jobs/active", response_model=schemas.ActiveJobResponse)
+def get_active_job(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """処理中のジョブ、または閉じていない直近(7日以内)の失敗を、新しい順に1件返す。
+
+    失敗のあとに別の分析が完了している場合、その失敗は出さない(もう解決しているため)。
+    """
+    now = datetime.now(timezone.utc)
+    candidates = (
+        db.query(models.AnalysisJob)
+        .filter(
+            models.AnalysisJob.user_id == current_user.id,
+            or_(
+                models.AnalysisJob.status.in_(job_service.ACTIVE_STATUSES),
+                and_(
+                    models.AnalysisJob.status == "failed",
+                    models.AnalysisJob.dismissed_at == None,  # noqa: E711
+                    models.AnalysisJob.created_at >= now - timedelta(days=job_service.FAILED_VISIBLE_DAYS),
+                ),
+            ),
+        )
+        .order_by(models.AnalysisJob.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    last_completed = (
+        db.query(models.AnalysisJob.created_at)
+        .filter(
+            models.AnalysisJob.user_id == current_user.id,
+            models.AnalysisJob.status == "completed",
+        )
+        .order_by(models.AnalysisJob.created_at.desc())
+        .first()
+    )
+    last_completed_at = last_completed[0] if last_completed else None
+
+    job = None
+    for candidate in candidates:
+        superseded = (
+            candidate.status == "failed"
+            and last_completed_at is not None
+            and last_completed_at > candidate.created_at
+        )
+        if not superseded:
+            job = candidate
+            break
+
+    active = None
+    if job is not None:
+        active = schemas.ActiveJob(
+            job_id=job.id,
+            status=job.status,
+            stage=job.stage if job.status in job_service.ACTIVE_STATUSES else None,
+            analysis_tier=job.analysis_tier,
+            original_filename=job.original_filename,
+            created_at=job.created_at,
+            error_message=job_service.display_error_message(job),
+            refunded=bool(job.refunded_credits),
+            session_id=job.session_id,
+            reported=job.reported_at is not None,
+        )
+    return schemas.ActiveJobResponse(
+        job=active,
+        email_notifications=email_utils.analysis_emails_enabled(),
+    )
+
+
+@router.post("/analyze/jobs/{job_id}/dismiss", response_model=schemas.SuccessResponse)
+def dismiss_job(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """失敗の表示を閉じる"""
+    job = _get_own_job(db, job_id, current_user)
+    if job.status == "failed" and job.dismissed_at is None:
+        job.dismissed_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"success": True}
+
+
+@router.post("/analyze/jobs/{job_id}/report", response_model=schemas.SuccessResponse)
+def report_job(
+    job_id: UUID,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """「不具合を報告する」。運営にジョブの情報を送る(1ジョブにつき1回)"""
+    job = _get_own_job(db, job_id, current_user)
+    if job.reported_at is None:
+        job.reported_at = datetime.now(timezone.utc)
+        db.commit()
+        background_tasks.add_task(
+            job_service.notify_admin_job, job.id, user_agent=request.headers.get("user-agent", ""),
+        )
+    return {"success": True}
+
+
+# ---------------------------------------------------------------------------
+# アップロードの試行(計測用)
+# サーバーに届く前に切れたアップロードは他のどこにも記録が残らないため、
+# 画面がアップロードを始める前に1行作り、結果を後から書き込む
+# ---------------------------------------------------------------------------
+
+def _get_own_attempt(db: Session, attempt_id: UUID, user: models.User) -> models.UploadAttempt:
+    attempt = db.query(models.UploadAttempt).filter(
+        models.UploadAttempt.id == attempt_id,
+        models.UploadAttempt.user_id == user.id,
+    ).first()
+    if not attempt:
+        raise HTTPException(status_code=404, detail="記録が見つかりません")
+    return attempt
+
+
+def _attempt_response(attempt: models.UploadAttempt) -> schemas.UploadAttemptResponse:
+    return schemas.UploadAttemptResponse(
+        attempt_id=attempt.id, status=attempt.status, job_id=attempt.job_id,
+    )
+
+
+@router.post("/analyze/attempts", response_model=schemas.UploadAttemptResponse)
+def create_upload_attempt(
+    body: schemas.UploadAttemptCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    ext = (body.file_ext or "").strip().lower().lstrip(".")[:8] or None
+    size = body.file_size_bytes if body.file_size_bytes and body.file_size_bytes > 0 else None
+    attempt = models.UploadAttempt(
+        user_id=current_user.id,
+        file_ext=ext,
+        file_size_bytes=size,
+        analysis_tier=body.analysis_tier if body.analysis_tier in ANALYSIS_TIERS else None,
+        status="started",
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+    return _attempt_response(attempt)
+
+
+@router.get("/analyze/attempts/{attempt_id}", response_model=schemas.UploadAttemptResponse)
+def get_upload_attempt(
+    attempt_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """アップロードがエラーで終わったとき、実はジョブが作られていたかを画面が確かめる"""
+    return _attempt_response(_get_own_attempt(db, attempt_id, current_user))
+
+
+@router.patch("/analyze/attempts/{attempt_id}", response_model=schemas.UploadAttemptResponse)
+def update_upload_attempt(
+    attempt_id: UUID,
+    body: schemas.UploadAttemptUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """画面が受け取ったエラーを記録する。受付済み(accepted)の記録は上書きしない"""
+    if body.status != "failed":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="status は failed のみ指定できます")
+    attempt = _get_own_attempt(db, attempt_id, current_user)
+    if attempt.status in ("started", "abandoned"):
+        attempt.status = "failed"
+        attempt.error_detail = (body.error_detail or "")[:500] or None
+        attempt.updated_at = datetime.now(timezone.utc)
+        db.commit()
+    return _attempt_response(attempt)
+
+
+@router.post("/analyze/attempts/{attempt_id}/report", response_model=schemas.SuccessResponse)
+def report_upload_attempt(
+    attempt_id: UUID,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """ジョブが作られる前(アップロード中)の失敗に対する「不具合を報告する」"""
+    attempt = _get_own_attempt(db, attempt_id, current_user)
+    if attempt.reported_at is None:
+        attempt.reported_at = datetime.now(timezone.utc)
+        db.commit()
+        background_tasks.add_task(
+            job_service.notify_admin_attempt, attempt.id, request.headers.get("user-agent", ""),
+        )
+    return {"success": True}
