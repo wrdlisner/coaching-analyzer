@@ -43,10 +43,15 @@ def main():
     ap.add_argument("--apply", action="store_true", help="一覧の内容で first_analysis_at を書き込む")
     args = ap.parse_args()
 
-    url = os.environ.get("DATABASE_URL")
+    # `railway run --service <DBのサービス名>` で動かすと、手元から繋がる接続先は
+    # DATABASE_PUBLIC_URL に入る(DATABASE_URL は Railway の内部用で、手元からは繋がらない)
+    url = os.environ.get("DATABASE_PUBLIC_URL") or os.environ.get("DATABASE_URL")
     if not url:
-        sys.exit("DATABASE_URL が未設定です")
+        sys.exit("DATABASE_PUBLIC_URL も DATABASE_URL も未設定です")
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
     engine = create_engine(url)
+    print(f"接続先: {engine.url.host}")
     with engine.connect() as conn:
         rows = conn.execute(text(CANDIDATES_SQL)).mappings().all()
         if not rows:

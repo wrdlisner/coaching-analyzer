@@ -8,8 +8,6 @@ export interface ChangeEntry {
 
 export const changelog: ChangeEntry[] = [
   {
-    // 完了・失敗メールを有効にしたら(ANALYSIS_EMAILS_ENABLED=true)、
-    // 「分析の完了・失敗をメールでお知らせ」の1行をここに足す。
     // 録音の準備ガイドを公開したら(NEXT_PUBLIC_RECORDING_GUIDE_ENABLED=true)、
     // 「録音の準備ガイドを追加（/guide/recording）」の1行をここに足す
     date: '2026-11-27',
@@ -18,6 +16,7 @@ export const changelog: ChangeEntry[] = [
       { type: 'new', text: 'サンプルレポートを追加（/sample-report）。架空のセッションを分析したレポートを、登録前に確認できます' },
       { type: 'improve', text: 'アップロードの進み具合を実際の送信量で表示するように変更。分析中は「音声変換・文字起こし・AI分析」のどの段階かを表示' },
       { type: 'new', text: 'ダッシュボードに分析の状況を表示。アップロードが終われば、ページを閉じても分析は続き、完了・失敗をダッシュボードで確認できます' },
+      { type: 'new', text: '分析の完了・失敗をメールでお知らせ。アップロード後にページを閉じても、結果が出たことに気づけます' },
       { type: 'improve', text: '分析やアップロードが失敗したときに、理由と次の手順を表示するように変更。「不具合を報告する」ボタンを追加' },
       { type: 'improve', text: 'ディープ分析の安定性を向上（AIの分析結果を受け取れなかった場合に自動でやり直すように変更）' },
       { type: 'fix', text: '分析が長時間止まった場合に、自動で中断してクレジットを返却するように修正（ディープ分析は2クレジットを返却）' },
