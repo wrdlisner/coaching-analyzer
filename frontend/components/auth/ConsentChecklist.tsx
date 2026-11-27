@@ -43,6 +43,10 @@ export default function ConsentChecklist({
           <span className="text-sm text-gray-600">{item}</span>
         </label>
       ))}
+      {/* ご案内メールの明示(利用規約 第8条)。同意のチェック項目ではなく、お知らせとして出す */}
+      <p className="text-xs text-gray-500 leading-relaxed pt-1">
+        サービスのご利用に関するご案内をメールでお送りすることがあります（メール内のリンクからいつでも停止できます）。
+      </p>
     </div>
   )
 }

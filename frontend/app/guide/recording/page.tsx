@@ -13,7 +13,9 @@ export const metadata = {
 //
 // 書いてある条件は、次の実装と一致させること(変えたらここも直す):
 //   形式・上限 …… backend/routers/analyze.py(.mp3 / .mp4 / .m4a、MAX_UPLOAD_BYTES = 500MB)
-//   データの扱い … /data-policy(音声は分析後すぐ削除、文字起こしとレポートは180日で削除)
+//   データの扱い … /data-policy(音声は分析後すぐ削除、文字起こしとレポートは180日で削除、
+//                  外部サービスはAssemblyAIとAnthropicで、どちらも学習に使わない)
+//   対面・電話の録音は案内に入れない(2026-11-27 決定)
 //   同意 ………… /terms(クライアントへの事前の告知と同意が必須)
 
 function Section({ id, number, title, children }: {
@@ -95,7 +97,7 @@ export default function RecordingGuidePage() {
           <div>
             <p className="font-semibold text-gray-900 mb-2">伝え方の例</p>
             <blockquote className="border-l-4 border-[var(--purple-l)] bg-gray-50 rounded-r-lg px-4 py-3 text-gray-700">
-              「セッションの質を高めるために、今日のセッションを録音させてください。録音は、AIの分析ツールで私自身の関わり方を振り返る目的だけに使います。音声は分析が終わるとすぐ削除され、文字に起こした記録も一定期間で削除されます。第三者に共有することはありません。録音しないほうがよければ、遠慮なくおっしゃってください。」
+              「セッションの質を高めるために、今日のセッションを録音させてください。録音は、AIの分析ツールで私自身の関わり方を振り返る目的だけに使います。文字起こしとAIによる分析には外部のサービスを使いますが、音声は分析が終わるとすぐ削除され、AIの学習に使われることはありません。文字に起こした記録も、分析の目的以外には使われず、180日で削除されます。録音しないほうがよければ、遠慮なくおっしゃってください。」
             </blockquote>
           </div>
           <div>
@@ -104,6 +106,8 @@ export default function RecordingGuidePage() {
               items={[
                 '音声ファイルは分析が終わるとすぐ削除します',
                 '文字起こしとレポートは180日後に自動で削除します',
+                '文字起こしとAI分析には外部のサービス（AssemblyAI、Anthropic）を使います。どちらも、送られたデータをAIの学習に使いません',
+                '会話に出てくる名前や連絡先などを、分析以外の目的で取り出したり使ったりすることはありません',
                 <>
                   詳しくは
                   <Link href="/data-policy" className="text-[var(--purple)] underline">データの取り扱いについて</Link>
@@ -128,12 +132,6 @@ export default function RecordingGuidePage() {
             <div>
               <dt className="font-semibold text-gray-900">そのほかのオンライン会議ツール</dt>
               <dd className="mt-1">録画したファイル（mp4）をそのままアップロードできます。</dd>
-            </div>
-            <div>
-              <dt className="font-semibold text-gray-900">対面・電話</dt>
-              <dd className="mt-1">
-                スマートフォンの録音アプリで録音し、m4a または mp3 のファイルを用意してください。
-              </dd>
             </div>
           </dl>
         </Section>

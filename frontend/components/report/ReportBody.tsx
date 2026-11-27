@@ -80,6 +80,11 @@ export default function ReportBody({ session, analyzedAtLabel }: {
               {qualificationComment}
             </div>
           )}
+          {qualificationComment && (
+            <p className="mt-2 text-xs text-gray-500 leading-relaxed">
+              ※ スコアの水準に関するコメントは、AIによる参考情報です。ICFの認定・審査の結果を示すものではありません。
+            </p>
+          )}
         </div>
       )}
 

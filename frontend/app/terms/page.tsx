@@ -20,7 +20,7 @@ export default function TermsPage() {
       <main className="max-w-4xl mx-auto px-4 py-12">
         <div className="mb-10">
           <h1 className="text-3xl font-bold text-gray-900 mb-2">利用規約</h1>
-          <p className="text-sm text-gray-500">最終更新日：2025年5月7日</p>
+          <p className="text-sm text-gray-500">最終更新日：2026年11月27日</p>
         </div>
 
         <div className="space-y-8">
@@ -157,7 +157,24 @@ export default function TermsPage() {
 
           {/* 第8条 */}
           <section className="bg-white rounded-2xl shadow-sm p-8">
-            <h2 className="text-lg font-bold text-gray-900 mb-4">第8条（準拠法・管轄裁判所）</h2>
+            <h2 className="text-lg font-bold text-gray-900 mb-4">第8条（メールでのご連絡）</h2>
+            <ul className="space-y-3 text-sm text-gray-700">
+              {[
+                '当社は、ユーザーが登録したメールアドレスあてに、本サービスの提供に必要なご連絡（分析の完了・失敗のお知らせ、パスワードの再設定に関するご連絡等）をお送りします。',
+                '当社は、同じメールアドレスあてに、本サービスのご利用に関するご案内（使い方のご案内等）をお送りすることがあります。',
+                'ユーザーは、前項のご案内について、メール内の配信停止リンクまたはアカウント設定から、いつでも受け取りを停止できます。停止した場合も、第1項のご連絡はお送りします。',
+              ].map((item, i) => (
+                <li key={i} className="flex items-start gap-2.5">
+                  <span className="shrink-0 text-gray-400 font-medium">{i + 1}.</span>
+                  <span className="leading-relaxed">{item}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {/* 第9条 */}
+          <section className="bg-white rounded-2xl shadow-sm p-8">
+            <h2 className="text-lg font-bold text-gray-900 mb-4">第9条（準拠法・管轄裁判所）</h2>
             <ul className="space-y-3 text-sm text-gray-700">
               {[
                 '本規約の解釈にあたっては、日本法を準拠法とします。',

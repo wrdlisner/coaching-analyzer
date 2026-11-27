@@ -8,14 +8,12 @@ export interface ChangeEntry {
 
 export const changelog: ChangeEntry[] = [
   {
-    // 公開日に合わせて日付を直すこと。
     // 完了・失敗メールを有効にしたら(ANALYSIS_EMAILS_ENABLED=true)、
     // 「分析の完了・失敗をメールでお知らせ」の1行をここに足す。
     // 録音の準備ガイドを公開したら(NEXT_PUBLIC_RECORDING_GUIDE_ENABLED=true)、
     // 「録音の準備ガイドを追加（/guide/recording）」の1行をここに足す
-    date: '2026-11-21',
+    date: '2026-11-27',
     changes: [
-      // 次の2行は「3ステップ案内・サンプルレポート」の分。先の行と別の日に公開するなら、項目を分けること
       { type: 'new', text: 'はじめての方向けに、ダッシュボードに「はじめての分析まで、3ステップ」の案内を追加' },
       { type: 'new', text: 'サンプルレポートを追加（/sample-report）。架空のセッションを分析したレポートを、登録前に確認できます' },
       { type: 'improve', text: 'アップロードの進み具合を実際の送信量で表示するように変更。分析中は「音声変換・文字起こし・AI分析」のどの段階かを表示' },
@@ -24,6 +22,8 @@ export const changelog: ChangeEntry[] = [
       { type: 'improve', text: 'ディープ分析の安定性を向上（AIの分析結果を受け取れなかった場合に自動でやり直すように変更）' },
       { type: 'fix', text: '分析が長時間止まった場合に、自動で中断してクレジットを返却するように修正（ディープ分析は2クレジットを返却）' },
       { type: 'fix', text: '確認事項のチェックが一部足りなくても次へ進めてしまう問題を修正' },
+      { type: 'new', text: 'アカウント設定に「ご案内メールを受け取る」の切り替えを追加' },
+      { type: 'improve', text: '利用規約に、メールでのご連絡についての項目（第8条）を追加' },
     ],
   },
   {
