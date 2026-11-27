@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '@/lib/contact'
 
 export default function TermsPage() {
   return (
@@ -198,8 +199,8 @@ export default function TermsPage() {
               <p>事業者名：SODEKO</p>
               <p>
                 メールアドレス：
-                <a href="mailto:kouhei.sodekawa@gmail.com" className="text-[var(--purple)] hover:underline">
-                  kouhei.sodekawa@gmail.com
+                <a href={SUPPORT_MAILTO} className="text-[var(--purple)] hover:underline">
+                  {SUPPORT_EMAIL}
                 </a>
               </p>
             </div>

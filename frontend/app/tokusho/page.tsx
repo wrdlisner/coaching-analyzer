@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '@/lib/contact'
 
 export default function TokushoPage() {
   return (
@@ -25,7 +26,7 @@ export default function TokushoPage() {
                 { label: '代表者名', value: '袖川航平' },
                 { label: '所在地', value: '東京都中野3-9-4' },
                 { label: '電話番号', value: '090-8432-2182' },
-                { label: 'メールアドレス', value: 'kouhei.sodekawa@gmail.com' },
+                { label: 'メールアドレス', value: SUPPORT_EMAIL },
                 { label: 'サービス名', value: 'Coachmark' },
                 {
                   label: '販売価格',
@@ -61,7 +62,13 @@ export default function TokushoPage() {
                     {label}
                   </th>
                   <td className="px-6 py-4 text-gray-800 whitespace-pre-line">
-                    {value}
+                    {value === SUPPORT_EMAIL ? (
+                      <a href={SUPPORT_MAILTO} className="text-[var(--purple)] hover:underline">
+                        {value}
+                      </a>
+                    ) : (
+                      value
+                    )}
                   </td>
                 </tr>
               ))}

@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '@/lib/contact'
 
 export default function MentorPage() {
   return (
@@ -14,11 +15,18 @@ export default function MentorPage() {
           こちらからご連絡ください。
         </p>
         <a
-          href="mailto:info@coaching-analyzer.com"
+          href={SUPPORT_MAILTO}
           className="btn-primary block w-full py-3 mb-3"
         >
           お問い合わせ →
         </a>
+        <p className="text-xs text-gray-500 mb-3">
+          メールが開かないときは{' '}
+          <a href={SUPPORT_MAILTO} className="text-[var(--purple)] hover:underline">
+            {SUPPORT_EMAIL}
+          </a>{' '}
+          までご連絡ください。
+        </p>
         <Link href="/dashboard" className="text-sm text-gray-500 hover:text-gray-700">
           ← ダッシュボードに戻る
         </Link>
