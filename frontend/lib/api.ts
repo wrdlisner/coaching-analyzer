@@ -106,6 +106,16 @@ export async function apiRequestBlob(path: string): Promise<Blob> {
 
 // ---- Auth ----
 
+// いま使える期間パス(90日パス)
+export interface ActivePass {
+  product: string
+  ends_at: string
+  days_left: number
+  analysis_limit: number
+  analysis_used: number
+  analysis_remaining: number
+}
+
 export interface UserInfo {
   id: string
   name: string
@@ -124,6 +134,8 @@ export interface UserInfo {
   first_analysis_at?: string | null
   // ご案内メール(未分析の方へのご案内など)を受け取る設定か。項目が無い応答は「受け取る」扱い
   guide_emails?: boolean
+  // いま使える期間パス。無ければ null(項目が無い応答も「無し」扱い)
+  active_pass?: ActivePass | null
   // ログイン方法(設計書② P3)
   has_password?: boolean
   login_methods?: string[]
@@ -658,6 +670,11 @@ export const notices = {
 export const payments = {
   async createCheckout(pack: PackKey, couponCode?: string): Promise<{ url: string }> {
     return apiRequest('POST', '/api/payments/checkout', { pack, coupon_code: couponCode || null })
+  },
+
+  // 90日パスの決済へ(クーポンは使えない)
+  async createPassCheckout(): Promise<{ url: string }> {
+    return apiRequest('POST', '/api/payments/checkout-pass')
   },
 }
 

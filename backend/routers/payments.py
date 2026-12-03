@@ -13,7 +13,9 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import job_service
 import models
+import pass_service
 import pricing
 import auth as auth_utils
 from database import get_db
@@ -54,6 +56,152 @@ def get_pack_offer():
             for pack, item in config.items()
         ],
     }
+
+
+@router.get("/pass-offer")
+def get_pass_offer():
+    """90日パスの販売条件(画面の金額・条件の表示はここから取る。ログイン不要)。
+
+    販売していない間(PASS_SALES_ENABLED=false)は、金額や条件を返さない。
+    """
+    if not pricing.pass_sales_enabled():
+        return {
+            "enabled": False, "name": None, "price_jpy": None, "days": None, "analysis_limit": None,
+            "standard_units": None, "deep_units": None, "intro_price": False,
+        }
+    return {
+        "enabled": True,
+        "name": pricing.PASS_NAME,
+        "price_jpy": pricing.pass_price_jpy(),
+        "days": pricing.pass_days(),
+        "analysis_limit": pricing.pass_analysis_limit(),
+        # 分析1回で消費する回数分
+        "standard_units": job_service.TIER_CREDITS["standard"],
+        "deep_units": job_service.TIER_CREDITS["deep"],
+        # 先行価格で販売中か(「先行価格」の表記を出すかどうか)
+        "intro_price": pricing.pass_is_intro_price(),
+    }
+
+
+@router.post("/checkout-pass")
+def create_pass_checkout(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth_utils.get_current_user),
+):
+    """90日パスの決済セッションを作る。クーポンは受け付けない"""
+    if not pricing.pass_sales_enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    # 期限切れ、または上限を使い切ったあとは再購入できる
+    if pass_service.get_active_pass(db, current_user.id) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="利用中のパスがあります",
+        )
+
+    if not STRIPE_SECRET_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Stripe設定が不完全です",
+        )
+
+    price = pricing.pass_price_jpy()
+    days = pricing.pass_days()
+    analysis_limit = pricing.pass_analysis_limit()
+    stripe.api_key = STRIPE_SECRET_KEY
+
+    try:
+        session = stripe.checkout.Session.create(
+            mode="payment",
+            allowed_payment_method_types=["card"],
+            line_items=[
+                {
+                    "price_data": {
+                        "currency": "jpy",
+                        "unit_amount": price,
+                        "product_data": {"name": pricing.PASS_NAME},
+                    },
+                    "quantity": 1,
+                }
+            ],
+            success_url=f"{FRONTEND_URL}/dashboard?payment=pass_success",
+            cancel_url=f"{FRONTEND_URL}/dashboard?payment=cancel",
+            expires_at=int((datetime.now(timezone.utc) + timedelta(hours=1)).timestamp()),
+            metadata={
+                "user_id": str(current_user.id),
+                "product": pricing.PASS_CHECKOUT_PRODUCT,
+                # 購入画面に表示した条件を控えておく(決済の完了までに設定値が変わっても、表示した条件で作る)
+                "pass_days": str(days),
+                "pass_analysis_limit": str(analysis_limit),
+            },
+        )
+    except stripe.error.StripeError as e:
+        logger.error(f"Stripe Checkout Session作成エラー(パス): {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="決済セッションの作成に失敗しました",
+        )
+
+    return {"url": session.url}
+
+
+def _positive_int(value, default: int) -> int:
+    try:
+        number = int(value)
+    except (ValueError, TypeError):
+        return default
+    return number if number > 0 else default
+
+
+def _create_pass_from_checkout(db: Session, session_obj: dict, metadata: dict, event_id) -> dict:
+    """決済が完了したパスを1行作る(Webhook)。user.credits と credits 台帳には触れない"""
+    user_id = metadata.get("user_id")
+    checkout_session_id = session_obj.get("id")
+    if not user_id or not checkout_session_id:
+        logger.error(f"Webhookメタデータ不足(パス): {metadata}")
+        return {"status": "ignored"}
+
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        logger.error(f"ユーザーが見つかりません(パス): {user_id}")
+        return {"status": "ignored"}
+
+    already = db.query(models.Pass).filter(
+        models.Pass.checkout_session_id == checkout_session_id
+    ).first()
+    if already:
+        logger.info(f"作成済みのパスをスキップ: session={checkout_session_id}")
+        return {"status": "already_processed"}
+
+    now = datetime.now(timezone.utc)
+    if pass_service.get_active_pass(db, user.id, now) is not None:
+        # 別タブでの二重購入など。行は作る(返金は手動対応)
+        logger.warning(
+            f"有効なパスがある状態でパスの購入が完了しました: user_id={user_id}, session={checkout_session_id}"
+        )
+
+    days = _positive_int(metadata.get("pass_days"), pricing.pass_days())
+    analysis_limit = _positive_int(metadata.get("pass_analysis_limit"), pricing.pass_analysis_limit())
+    amount_total = session_obj.get("amount_total")
+    db.add(models.Pass(
+        user_id=user.id,
+        product=pricing.PASS_PRODUCT,
+        starts_at=now,
+        ends_at=now + timedelta(days=days),
+        analysis_limit=analysis_limit,
+        analysis_used=0,
+        price_paid_jpy=amount_total if isinstance(amount_total, int) else None,
+        checkout_session_id=checkout_session_id,
+    ))
+    try:
+        db.commit()
+    except IntegrityError:
+        # 同一イベントの並行処理(stripe_events 主キー衝突)、または同じ決済のパスが作成済み(一意制約)
+        db.rollback()
+        logger.info(f"並行処理されたWebhookイベントをスキップ(パス): {event_id}")
+        return {"status": "already_processed"}
+    logger.info(f"パス作成完了: user_id={user_id}, days={days}, limit={analysis_limit}")
+    return {"status": "ok"}
 
 
 @router.post("/checkout")
@@ -210,7 +358,12 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             logger.warning(f"未入金のCheckout完了イベントをスキップ: session={session_obj.get('id')}")
             return {"status": "awaiting_payment"}
 
-        metadata = session_obj.get("metadata", {})
+        metadata = session_obj.get("metadata") or {}
+
+        # 90日パスの購入。クレジットの判定(credits_to_add が無ければ ignored)より前で分ける
+        if metadata.get("product") == pricing.PASS_CHECKOUT_PRODUCT:
+            return _create_pass_from_checkout(db, session_obj, metadata, event_id)
+
         user_id = metadata.get("user_id")
         credits_to_add = metadata.get("credits_to_add")
 

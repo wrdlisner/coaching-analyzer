@@ -1,12 +1,22 @@
 import Link from 'next/link'
-import { changelog, typeLabel, typeStyle } from '@/lib/changelog'
+import { visibleChangelog, typeLabel, typeStyle } from '@/lib/changelog'
+import { fetchPackOffer, fetchPassOnSale } from '@/lib/offers'
+
+// 価格改定・90日パスの項目は、切り替えが済んでから出す(バックエンドの設定値を開くたびに確かめる)
+export const dynamic = 'force-dynamic'
 
 export const metadata = {
   title: 'アップデート情報 | Coachmark',
   description: 'Coachmarkの新機能・改善・修正履歴',
 }
 
-export default function UpdatesPage() {
+export default async function UpdatesPage() {
+  const [packRevised, pass] = await Promise.all([
+    fetchPackOffer().then(res => res.revised).catch(() => false),
+    fetchPassOnSale(),
+  ])
+  const changelog = visibleChangelog({ pack_revised: packRevised, pass_on_sale: pass !== null })
+
   return (
     <div className="min-h-screen bg-gray-50">
       <header className="border-b border-gray-200 bg-white/80 backdrop-blur-sm sticky top-0 z-10">

@@ -1,7 +1,15 @@
 import Link from 'next/link'
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '@/lib/contact'
+import { fetchPassOnSale } from '@/lib/offers'
+import { passTermsItems, TERMS_UPDATED_WITH_PASS } from '@/lib/passTerms'
 
-export default function TermsPage() {
+// 90日パスに関する項目(第3条 第7項〜第14項)と最終更新日は、パスの販売中だけ出す
+// (販売状況はバックエンドの設定値。開くたびに取り直す)
+export const dynamic = 'force-dynamic'
+
+export default async function TermsPage() {
+  const pass = await fetchPassOnSale()
+
   return (
     <div className="min-h-screen bg-gray-50">
       <header className="border-b border-gray-200 bg-white/80 backdrop-blur-sm sticky top-0 z-10">
@@ -21,7 +29,7 @@ export default function TermsPage() {
       <main className="max-w-4xl mx-auto px-4 py-12">
         <div className="mb-10">
           <h1 className="text-3xl font-bold text-gray-900 mb-2">利用規約</h1>
-          <p className="text-sm text-gray-500">最終更新日：2026年11月27日</p>
+          <p className="text-sm text-gray-500">最終更新日：{pass ? TERMS_UPDATED_WITH_PASS : '2026年11月27日'}</p>
         </div>
 
         <div className="space-y-8">
@@ -70,6 +78,7 @@ export default function TermsPage() {
                 '付与されたクレジット（新規登録ボーナス・フィードバックボーナス等）は現金への換金・払い戻しはできません。',
                 'クレジットの有効期限は設けていませんが、当社がサービスを終了する場合、残存クレジットについては別途お知らせします。',
                 '決済処理はStripeが提供する決済システムを使用します。カード情報は当社サーバーに保存されません。',
+                ...(pass ? passTermsItems(pass) : []),
               ].map((item, i) => (
                 <li key={i} className="flex items-start gap-2.5">
                   <span className="shrink-0 text-gray-400 font-medium">{i + 1}.</span>

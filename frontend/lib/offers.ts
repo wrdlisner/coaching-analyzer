@@ -38,3 +38,50 @@ export function fetchPackOffer(): Promise<PackOfferResponse> {
 export function yen(amount: number): string {
   return `¥${String(Math.round(amount)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 }
+
+// ---- 90日パス ----
+
+export interface PassOffer {
+  // 販売中か(バックエンドの PASS_SALES_ENABLED)。false の間は、ほかの項目はすべて null
+  enabled: boolean
+  name: string | null
+  price_jpy: number | null
+  days: number | null
+  analysis_limit: number | null
+  // 分析1回で消費する回数分
+  standard_units: number | null
+  deep_units: number | null
+  // 先行価格で販売中か(「先行価格」の表記を出すかどうか)
+  intro_price: boolean
+}
+
+// 販売中のパス(enabled が true で、条件がすべて入っているもの)
+export interface PassOnSale {
+  name: string
+  price_jpy: number
+  days: number
+  analysis_limit: number
+  standard_units: number
+  deep_units: number
+  intro_price: boolean
+}
+
+export function fetchPassOffer(): Promise<PassOffer> {
+  return getJson<PassOffer>('/api/payments/pass-offer')
+}
+
+// 販売中でなければ null(このとき、パスの表示はどこにも出さない)
+export function passOnSale(offer: PassOffer | null | undefined): PassOnSale | null {
+  if (!offer || !offer.enabled) return null
+  const { name, price_jpy, days, analysis_limit, standard_units, deep_units } = offer
+  if (
+    name == null || price_jpy == null || days == null || analysis_limit == null ||
+    standard_units == null || deep_units == null
+  ) return null
+  return { name, price_jpy, days, analysis_limit, standard_units, deep_units, intro_price: offer.intro_price }
+}
+
+// 販売中のパスを取る。販売していない・取得できなかったときは null
+export function fetchPassOnSale(): Promise<PassOnSale | null> {
+  return fetchPassOffer().then(passOnSale).catch(() => null)
+}

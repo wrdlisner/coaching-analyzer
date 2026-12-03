@@ -15,6 +15,7 @@ Railway の環境変数に以下を設定してください：
   REMINDER_SIGNUP_SINCE        - この日時(例 2026-12-05T00:00:00+09:00)以降に登録した人だけが自動送信の対象。
                                  未設定なら自動送信は動かない
   REACTIVATION_EMAILS_ENABLED  - true のときだけ、管理者が既存の未分析者への再案内(E1・E2)を送れる(既定 false)
+  PASS_EXPIRY_EMAILS_ENABLED   - true のときだけ、期間パスの期限前メール(終了7日前)を自動で送る(既定 false)
   API_PUBLIC_URL               - このAPIの公開URL(例 https://api.coachmarks.com)。設定すると、メールソフトの
                                  「配信停止」ボタン(List-Unsubscribe-Post)が使えるようになる
 """
@@ -22,6 +23,7 @@ Railway の環境変数に以下を設定してください：
 import html
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import resend
@@ -75,6 +77,11 @@ def onboarding_reminders_enabled() -> bool:
 def reactivation_emails_enabled() -> bool:
     """既存の未分析者への再案内(E1・E2)を、管理者の操作で送ってよいか"""
     return _resend_configured() and _env_flag("REACTIVATION_EMAILS_ENABLED", False)
+
+
+def pass_expiry_emails_enabled() -> bool:
+    """期間パスの期限前メールを自動で送ってよいか(文面の確認が済んでから true にする)"""
+    return _resend_configured() and _env_flag("PASS_EXPIRY_EMAILS_ENABLED", False)
 
 
 def api_public_url() -> Optional[str]:
@@ -306,7 +313,10 @@ _T_FOOTER_TEXT = (
 )
 
 
-def _notice_html(paragraphs_html: str) -> str:
+def _notice_html(
+    paragraphs_html: str,
+    footer_note: str = "このメールは、分析の状況をお知らせするために自動でお送りしています。",
+) -> str:
     """T1・T2 共通の枠。本文のHTMLを受け取ってメール全体を返す"""
     return f"""<!DOCTYPE html>
 <html lang="ja">
@@ -316,7 +326,7 @@ def _notice_html(paragraphs_html: str) -> str:
     <hr style="border:none; border-top:1px solid #e8e6df; margin:28px 0 16px;">
     <p style="font-size:11px; color:#9c9b94; margin:0; line-height:1.7;">
       Coachmark / ICFコーチングセッション分析ツール<br>
-      このメールは、分析の状況をお知らせするために自動でお送りしています。
+      {footer_note}
     </p>
   </div>
 </body>
@@ -392,16 +402,20 @@ def send_analysis_failed_email(
     refunded: bool,
     analyze_url: str,
     guide_url: Optional[str] = None,
+    paid_with_pass: bool = False,
 ) -> bool:
     """T2: 分析を完了できませんでした。
 
     refunded が False(返却が成立していない)のときは、件名と本文から返却の記載を外す。
+    paid_with_pass が True(期間パスで払った分析)のときは、クレジット返却の代わりに
+    「パスの利用回数は消費されていません」と書く。
     guide_url は録音の準備ガイドの公開後だけ渡す。
     返信先(REPLY_TO_EMAIL)が未設定のときは「このメールに返信」を使わない。
     """
     subject = "【Coachmark】分析を完了できませんでした"
     if refunded:
-        subject += "(クレジットは返却済みです)"
+        subject += "(パスの利用回数は消費されていません)" if paid_with_pass else "(クレジットは返却済みです)"
+    refund_line = "パスの利用回数は消費されていません。" if paid_with_pass else "消費したクレジットは返却済みです。"
 
     text_parts = [
         f"{name} さん",
@@ -420,11 +434,11 @@ def send_analysis_failed_email(
 
     if refunded:
         text_parts.append(
-            "消費したクレジットは返却済みです。\n"
+            f"{refund_line}\n"
             "お手数ですが、もう一度アップロードをお試しください。"
         )
         body += _p(
-            "消費したクレジットは返却済みです。<br>"
+            f"{refund_line}<br>"
             "お手数ですが、もう一度アップロードをお試しください。"
         )
     else:
@@ -463,6 +477,58 @@ def send_analysis_failed_email(
 
     text = "\n\n".join(text_parts) + "\n\n" + _T_FOOTER_TEXT
     return send_email(to_email, subject, _notice_html(body), text=text, from_name="Coachmark")
+
+
+_PASS_FOOTER_NOTE = "このメールは、ご利用中のパスの有効期間をお知らせするために自動でお送りしています。"
+
+
+def send_pass_expiry_email(
+    to_email: str,
+    name: str,
+    pass_name: str,
+    ends_at: datetime,
+    analysis_remaining: int,
+    dashboard_url: str,
+) -> bool:
+    """期間パスの有効期間がまもなく終わることを知らせる(1つのパスにつき1通)。
+
+    ends_at はDBの時刻(UTC)。本文には日本時間で書く。
+    """
+    if ends_at.tzinfo is None:
+        ends_at = ends_at.replace(tzinfo=timezone.utc)
+    jst = ends_at.astimezone(timezone(timedelta(hours=9)))
+    ends_label = f"{jst.year}年{jst.month}月{jst.day}日 {jst.hour}:{jst.minute:02d}(日本時間)"
+    subject = f"【Coachmark】{pass_name}の有効期間がまもなく終了します"
+
+    text_parts = [
+        f"{name} さん",
+        f"ご利用中の「{pass_name}」の有効期間は、{ends_label}までです。\n"
+        f"残りの利用回数は、分析{analysis_remaining}回分です。",
+        f"ダッシュボードを開く\n{dashboard_url}",
+        "有効期間が終わると、クレジットでの分析に戻ります。\n"
+        "未使用の回数分の繰り越し・返金はできません。パスは自動更新されません。",
+    ]
+    body = (
+        _p(f"{html.escape(name)} さん")
+        + _p(
+            f"ご利用中の「{html.escape(pass_name)}」の有効期間は、{html.escape(ends_label)}までです。<br>"
+            f"残りの利用回数は、分析{analysis_remaining}回分です。"
+        )
+        + _button("ダッシュボードを開く", dashboard_url)
+        + _p(
+            "有効期間が終わると、クレジットでの分析に戻ります。<br>"
+            "未使用の回数分の繰り越し・返金はできません。パスは自動更新されません。",
+            margin="0",
+        )
+    )
+    text = (
+        "\n\n".join(text_parts)
+        + "\n\nCoachmark / ICFコーチングセッション分析ツール\n" + _PASS_FOOTER_NOTE
+    )
+    return send_email(
+        to_email, subject, _notice_html(body, footer_note=_PASS_FOOTER_NOTE),
+        text=text, from_name="Coachmark",
+    )
 
 
 def send_admin_notice(subject: str, lines: list) -> bool:

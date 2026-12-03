@@ -1,20 +1,29 @@
 import Link from 'next/link'
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '@/lib/contact'
-import { fetchPackOffer, PackOffer, yen } from '@/lib/offers'
+import { fetchPackOffer, fetchPassOnSale, PackOffer, PassOnSale, yen } from '@/lib/offers'
+import {
+  passTokushoPriceLine, PASS_TOKUSHO_CANCEL, PASS_TOKUSHO_DELIVERY, PASS_TOKUSHO_NOTE,
+} from '@/lib/passTerms'
 
-// 販売価格はバックエンドの設定値から表示する(実売価格と食い違わないよう、開くたびに取り直す)
+// 販売価格と90日パスの記載は、バックエンドの設定値から表示する
+// (実売価格・販売状況と食い違わないよう、開くたびに取り直す。パスの記載は販売中だけ出す)
 export const dynamic = 'force-dynamic'
 
 const PRICE_HEADING = '各商品ページに表示された価格（消費税込み）'
 
-function priceText(packs: PackOffer[] | null): string {
+function priceText(packs: PackOffer[] | null, pass: PassOnSale | null): string {
   // 価格を取得できなかったときは、金額の列挙を出さない(古い金額を出さないため)
   if (!packs || packs.length === 0) return PRICE_HEADING
-  return [PRICE_HEADING, ...packs.map(p => `・${p.credits}回分クレジット：${yen(p.price_jpy)}`)].join('\n')
+  const lines = [PRICE_HEADING, ...packs.map(p => `・${p.credits}回分クレジット：${yen(p.price_jpy)}`)]
+  if (pass) lines.push(passTokushoPriceLine(pass))
+  return lines.join('\n')
 }
 
 export default async function TokushoPage() {
-  const packs = await fetchPackOffer().then(res => res.packs).catch(() => null)
+  const [packs, pass] = await Promise.all([
+    fetchPackOffer().then(res => res.packs).catch(() => null),
+    fetchPassOnSale(),
+  ])
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -44,7 +53,7 @@ export default async function TokushoPage() {
                 { label: 'サービス名', value: 'Coachmark' },
                 {
                   label: '販売価格',
-                  value: priceText(packs),
+                  value: priceText(packs, pass),
                 },
                 {
                   label: '支払方法',
@@ -56,11 +65,12 @@ export default async function TokushoPage() {
                 },
                 {
                   label: 'サービス提供時期',
-                  value: '決済完了後、即時にクレジットが付与されます',
+                  value: '決済完了後、即時にクレジットが付与されます' + (pass ? `。${PASS_TOKUSHO_DELIVERY}` : ''),
                 },
                 {
                   label: 'キャンセル・返品について',
-                  value: 'デジタルコンテンツの性質上、購入完了後のキャンセル・返金はお受けできません。ただし、システム障害等により当社の責に帰すべき事由でサービスが提供できない場合はこの限りではありません。',
+                  value: 'デジタルコンテンツの性質上、購入完了後のキャンセル・返金はお受けできません。ただし、システム障害等により当社の責に帰すべき事由でサービスが提供できない場合はこの限りではありません。'
+                    + (pass ? PASS_TOKUSHO_CANCEL : ''),
                 },
                 {
                   label: '動作環境',
@@ -68,7 +78,8 @@ export default async function TokushoPage() {
                 },
                 {
                   label: '特記事項',
-                  value: '本サービスはAIによる自動分析であり、ICF（国際コーチング連盟）の公式審査・認定とは一切関係ありません。分析結果はご参考情報としてお取り扱いください。',
+                  value: '本サービスはAIによる自動分析であり、ICF（国際コーチング連盟）の公式審査・認定とは一切関係ありません。分析結果はご参考情報としてお取り扱いください。'
+                    + (pass ? PASS_TOKUSHO_NOTE : ''),
                 },
               ].map(({ label, value }) => (
                 <tr key={label}>

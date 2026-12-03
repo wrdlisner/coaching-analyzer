@@ -38,6 +38,16 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class ActivePass(BaseModel):
+    """いま使える期間パス"""
+    product: str
+    ends_at: UTCDatetime
+    days_left: int
+    analysis_limit: int
+    analysis_used: int
+    analysis_remaining: int
+
+
 class UserResponse(BaseModel):
     id: UUID
     name: str
@@ -53,6 +63,8 @@ class UserResponse(BaseModel):
     first_analysis_at: Optional[UTCDatetime] = None
     # ご案内メール(未分析者へのリマインドなど)を受け取る設定か
     guide_emails: bool = True
+    # いま使える期間パス。無ければ null
+    active_pass: Optional[ActivePass] = None
     # ログイン方法(設計書② P3)
     has_password: bool = True
     login_methods: List[str] = []

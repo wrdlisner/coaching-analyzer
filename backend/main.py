@@ -18,6 +18,7 @@ from sqlalchemy import text
 from database import engine, Base, SessionLocal
 import models  # noqa: F401 - ensure models are registered
 import job_service
+import pass_service
 import reminder_service
 
 from routers import (
@@ -29,7 +30,7 @@ from routers import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Coaching Analyzer API", version="1.3.0")
+app = FastAPI(title="Coaching Analyzer API", version="1.4.0")
 
 # CORS middleware
 # Note: allow_credentials=True requires explicit origins (not "*")
@@ -141,6 +142,11 @@ def send_onboarding_reminders():
     reminder_service.send_onboarding_reminders()
 
 
+def send_pass_expiry_notices():
+    """期間パスの期限前メール(1日1回)。PASS_EXPIRY_EMAILS_ENABLED が入るまでは何も送らない"""
+    pass_service.send_expiry_notices()
+
+
 def _backfill_first_analysis_at():
     """users.first_analysis_at が空の既存ユーザーを、残っている記録から埋める。
 
@@ -209,6 +215,10 @@ def _run_migrations():
         "ALTER TABLE users ADD COLUMN email_optout_at TIMESTAMP",
         # パック価格の改定: 購入時の実支払額を残す(売上の集計用)
         "ALTER TABLE credits ADD COLUMN amount_jpy INTEGER",
+        # 90日パス: 分析を何で払ったか(passes テーブルは create_all で作られる)
+        "ALTER TABLE analysis_jobs ADD COLUMN paid_with VARCHAR(16)",
+        "ALTER TABLE analysis_jobs ADD COLUMN pass_id UUID REFERENCES passes(id)",
+        "ALTER TABLE analysis_jobs ADD COLUMN cost_units INTEGER",
     ]
     with engine.connect() as conn:
         for sql in migrations:
@@ -258,6 +268,11 @@ def startup():
     # ご案内メール: 毎日 00:30 UTC(9:30 JST)。送信のスイッチが入るまでは何もしない
     scheduler.add_job(
         send_onboarding_reminders, "cron", hour=0, minute=30, timezone="UTC",
+        max_instances=1, coalesce=True,
+    )
+    # パスの期限前メール: 毎日 00:40 UTC(9:40 JST)。送信のスイッチが入るまでは何もしない
+    scheduler.add_job(
+        send_pass_expiry_notices, "cron", hour=0, minute=40, timezone="UTC",
         max_instances=1, coalesce=True,
     )
     scheduler.start()

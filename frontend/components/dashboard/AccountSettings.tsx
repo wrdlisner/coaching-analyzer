@@ -2,7 +2,7 @@
 
 import { UserInfo, CreditRecord, CouponInfo } from '@/lib/api'
 import { formatDate } from '@/lib/format'
-import { PackKey } from '@/lib/offers'
+import { PackKey, PassOnSale } from '@/lib/offers'
 import { PackOption, REASON_LABELS, reasonBadgeClass } from './constants'
 import CreditPurchaseCard from './CreditPurchaseCard'
 import ReferralCard from './ReferralCard'
@@ -10,12 +10,15 @@ import LoginMethodsCard from './LoginMethodsCard'
 import GuideEmailCard from './GuideEmailCard'
 
 // アカウント設定(上部メニューから開く画面): ログイン方法・メールの受け取り・クレジット購入・保有クーポン・友達紹介・クレジット履歴
-export default function AccountSettings({ user, couponList, creditHistory, packs, onSelectPack, onUserUpdate }: {
+export default function AccountSettings({ user, couponList, creditHistory, packs, onSelectPack, passOffer, onSelectPass, onUserUpdate }: {
   user: UserInfo
   couponList: CouponInfo[]
   creditHistory: CreditRecord[]
   packs: PackOption[] | null
   onSelectPack: (pack: PackKey) => void
+  // 販売中の90日パス(販売していない間は null)
+  passOffer: PassOnSale | null
+  onSelectPass: () => void
   onUserUpdate?: (user: UserInfo) => void
 }) {
   return (
@@ -26,7 +29,13 @@ export default function AccountSettings({ user, couponList, creditHistory, packs
 
       <GuideEmailCard user={user} onUserUpdate={onUserUpdate} />
 
-      <CreditPurchaseCard packs={packs} onSelect={onSelectPack} />
+      <CreditPurchaseCard
+        packs={packs}
+        onSelect={onSelectPack}
+        passOffer={passOffer}
+        activePass={user.active_pass ?? null}
+        onSelectPass={onSelectPass}
+      />
 
       {couponList.length > 0 && (
         <div className="ds-card" style={{ marginBottom: '0.75rem' }}>

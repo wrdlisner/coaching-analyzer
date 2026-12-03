@@ -6,6 +6,11 @@
   3. main.py の10分おきの打ち切り(止まったジョブ)
 返却するクレジット数と利用者向けの文言は、必ずこのファイルで決める
 (価格改定・90日パス対応で文言と戻し方が分岐するため、1か所に集めてある)。
+
+戻し方は、ジョブが何で払われたか(analysis_jobs.paid_with)で分かれる:
+  credit(または NULL=列の導入前): クレジットを返却し、credits 台帳に refund の行を作る
+  pass: パスの analysis_used を減らす(クレジットと台帳には触れない)
+戻す数は cost_units。NULL のジョブ(列の導入前)は analysis_tier から決める。
 """
 
 import json
@@ -17,6 +22,7 @@ from uuid import UUID
 
 import email_utils
 import models
+import pass_service
 from database import SessionLocal
 
 logger = logging.getLogger(__name__)
@@ -39,6 +45,10 @@ FAILED_VISIBLE_DAYS = 7
 ATTEMPT_ABANDON_MINUTES = 60
 
 REFUND_NOTE = "クレジットは返却済みです。"
+# 期間パスで払った分析が失敗したとき(REFUND_NOTE の代わりに出す)
+PASS_RESTORE_NOTE = "パスの利用回数は消費されていません。"
+PAID_WITH_PASS = "pass"
+PAID_WITH_CREDIT = "credit"
 REASON_INTERRUPTED = "サーバーの都合で分析が中断されました。"
 REASON_UNEXPECTED = "分析処理中に予期しないエラーが発生しました。"
 REASON_UNREADABLE_RESULT = "AIの分析結果を正しく受け取れませんでした。"
@@ -68,6 +78,15 @@ def job_stuck_minutes() -> int:
 def credits_for_tier(analysis_tier: Optional[str]) -> int:
     """ティアから消費(=返却)クレジット数を決める。NULL は列の導入前のジョブで standard 扱い"""
     return TIER_CREDITS.get(analysis_tier or "standard", 1)
+
+
+def units_for_job(job: models.AnalysisJob) -> int:
+    """このジョブが消費した数(=失敗時に戻す数)。cost_units が無いジョブは analysis_tier から決める"""
+    return job.cost_units if job.cost_units else credits_for_tier(job.analysis_tier)
+
+
+def paid_with_pass(job: models.AnalysisJob) -> bool:
+    return job.paid_with == PAID_WITH_PASS and job.pass_id is not None
 
 
 def reason_for_exception(exc: BaseException) -> str:
@@ -101,7 +120,7 @@ def display_error_message(job: models.AnalysisJob) -> Optional[str]:
         return reason
     parts = [reason]
     if job.refunded_credits > 0:
-        parts.append(REFUND_NOTE)
+        parts.append(PASS_RESTORE_NOTE if paid_with_pass(job) else REFUND_NOTE)
     if reason.startswith(REASON_INTERRUPTED):
         parts.append(RETRY_UPLOAD)
     elif reason.startswith((REASON_UNEXPECTED, REASON_UNREADABLE_RESULT)):
@@ -110,7 +129,7 @@ def display_error_message(job: models.AnalysisJob) -> Optional[str]:
 
 
 def fail_job(db, job_id: UUID, reason: str) -> Optional[models.AnalysisJob]:
-    """処理中のジョブを failed にし、受付時に減算したクレジットを返却する。
+    """処理中のジョブを failed にし、受付時に減算したクレジット(またはパスの回数)を戻す。
 
     状態の更新と返却を1つのトランザクションで行う。ジョブの行をロックして
     「まだ処理中か」を確かめるので、打ち切りと分析処理の失敗が重なっても
@@ -129,19 +148,27 @@ def fail_job(db, job_id: UUID, reason: str) -> Optional[models.AnalysisJob]:
         db.rollback()
         return None
 
-    refund = credits_for_tier(job.analysis_tier)
+    refund = units_for_job(job)
+    by_pass = paid_with_pass(job)
     now = utcnow()
     job.status = "failed"
     job.error_message = reason
     job.refunded_credits = refund
     job.updated_at = now
 
-    db.query(models.User).filter(models.User.id == job.user_id).update(
-        {models.User.credits: models.User.credits + refund}, synchronize_session=False
-    )
-    db.add(models.Credit(user_id=job.user_id, amount=refund, reason="refund"))
+    if by_pass:
+        # パスで払った分析: パスの利用回数を戻す。クレジットと台帳には触れない
+        pass_service.restore(db, job.pass_id, refund)
+    else:
+        db.query(models.User).filter(models.User.id == job.user_id).update(
+            {models.User.credits: models.User.credits + refund}, synchronize_session=False
+        )
+        db.add(models.Credit(user_id=job.user_id, amount=refund, reason="refund"))
     db.commit()
-    logger.info(f"[job {job_id}] failed にして {refund} クレジットを返却しました: {reason}")
+    if by_pass:
+        logger.info(f"[job {job_id}] failed にして パスに {refund} 回分を戻しました: {reason}")
+    else:
+        logger.info(f"[job {job_id}] failed にして {refund} クレジットを返却しました: {reason}")
     return job
 
 
@@ -190,6 +217,7 @@ def notify_user_job_result(job_id: UUID, is_first: bool = False) -> None:
                 refunded=bool(job.refunded_credits),
                 analyze_url=f"{base}/analyze",
                 guide_url=f"{base}/guide/recording" if email_utils.recording_guide_enabled() else None,
+                paid_with_pass=paid_with_pass(job),
             )
         if not sent:
             # 送れなかったら印を外す(送ったことにしない)
@@ -252,7 +280,9 @@ def notify_admin_job(job_id: UUID, user_agent: Optional[str] = None, detail: Opt
             lines.append(f"詳細: {detail[:500]}")
         lines += [
             f"ファイル: {ext} / {_size_mb(job.file_size_bytes)}MB",
-            f"返金: {job.refunded_credits if job.refunded_credits is not None else '(記録なし)'}",
+            f"支払い: {'90日パス' if paid_with_pass(job) else 'クレジット'}",
+            f"{'パスに戻した回数' if paid_with_pass(job) else '返金'}: "
+            f"{job.refunded_credits if job.refunded_credits is not None else '(記録なし)'}",
             f"利用者からの報告: {'あり(' + (user_agent or '?')[:300] + ')' if user_agent is not None else 'なし'}",
         ]
         email_utils.send_admin_notice(subject, lines)

@@ -30,7 +30,7 @@ def utcnow():
 
 @pytest.fixture(scope="module")
 def client():
-    """この変更の前のスキーマ(実支払額の列が無い)から起動し、マイグレーションを通す"""
+    """この変更の前のスキーマ(実支払額の列・パスの表と列が無い)から起動し、マイグレーションを通す"""
     from fastapi.testclient import TestClient
     import models  # noqa: F401 - テーブル定義を登録する
     from database import Base, engine
@@ -44,6 +44,10 @@ def client():
     Base.metadata.create_all(bind=engine)
     with engine.connect() as conn:
         conn.execute(text("ALTER TABLE credits DROP COLUMN amount_jpy"))
+        # 90日パスの列・テーブルも外して、起動時に作られることを確かめる
+        for col in ("paid_with", "pass_id", "cost_units"):
+            conn.execute(text(f"ALTER TABLE analysis_jobs DROP COLUMN {col}"))
+        conn.execute(text("DROP TABLE passes"))
         conn.commit()
 
     import main

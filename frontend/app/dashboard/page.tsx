@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, Suspense } from 'react'
+import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -9,7 +10,8 @@ import {
 } from '@/lib/api'
 import { engineBadgeLabel } from '@/lib/format'
 import { LOW_CREDIT_THRESHOLD, PackOption, toPackOptions } from '@/components/dashboard/constants'
-import { fetchPackOffer, PackKey } from '@/lib/offers'
+import { fetchPackOffer, fetchPassOnSale, PackKey, PassOnSale } from '@/lib/offers'
+import PassStatusCard from '@/components/dashboard/PassStatusCard'
 import PurchaseConfirmModal from '@/components/dashboard/PurchaseConfirmModal'
 import CreditGuideModal from '@/components/dashboard/CreditGuideModal'
 import ScoreTrendChart from '@/components/dashboard/ScoreTrendChart'
@@ -25,6 +27,13 @@ import GrowthReportsCard from '@/components/dashboard/GrowthReportsCard'
 import AnalysisStatusCard from '@/components/dashboard/AnalysisStatusCard'
 import FirstAnalysisSteps from '@/components/dashboard/FirstAnalysisSteps'
 import { RECORDING_GUIDE_ENABLED, RECORDING_GUIDE_PATH } from '@/lib/features'
+
+// パスの購入確認は、販売中で、開いたときにだけ読み込む
+const PassConfirmModal = dynamic(() => import('@/components/dashboard/PassConfirmModal'), { ssr: false })
+
+// 決済完了の直後は、Webhook の反映が少し遅れることがある。パスが見えるまで取り直す間隔と回数
+const PASS_SUCCESS_RETRY_MS = 3000
+const PASS_SUCCESS_RETRIES = 5
 
 // settings はタブには出さず、上部メニューの「アカウント設定」から開く
 type DashTab = 'home' | 'profile' | 'settings'
@@ -51,6 +60,11 @@ function DashboardContent() {
   const [selectedPack, setSelectedPack] = useState<PackKey | null>(null)
   // 販売中のパックと金額(APIから取得)。null = 取得中、[] = 取得できなかった
   const [packOptions, setPackOptions] = useState<PackOption[] | null>(null)
+  // 販売中の90日パス。販売していない間は null(パスの購入導線をどこにも出さない)
+  const [passOffer, setPassOffer] = useState<PassOnSale | null>(null)
+  const [showPassModal, setShowPassModal] = useState(false)
+  const [passLoading, setPassLoading] = useState(false)
+  const [passError, setPassError] = useState('')
   const [purchaseLoading, setPurchaseLoading] = useState(false)
   const [purchaseError, setPurchaseError] = useState('')
   const [isDark, setIsDark] = useState(false)
@@ -117,7 +131,22 @@ function DashboardContent() {
     insights.getMe().then(res => setInsight(res.payload)).catch(() => {})
     meta.getEngine().then(res => setEngineVersion(res.engine_version)).catch(() => {})
     fetchPackOffer().then(res => setPackOptions(toPackOptions(res.packs))).catch(() => setPackOptions([]))
+    fetchPassOnSale().then(setPassOffer)
   }, [router])
+
+  // パスの決済から戻った直後: パスが見えるまで、ユーザー情報を何度か取り直す
+  const activePass = user?.active_pass ?? null
+  const waitingForPass = paymentStatus === 'pass_success' && !!user && !activePass
+  useEffect(() => {
+    if (!waitingForPass) return
+    let tries = 0
+    const timer = setInterval(() => {
+      tries += 1
+      auth.getMe().then(setUser).catch(() => {})
+      if (tries >= PASS_SUCCESS_RETRIES) clearInterval(timer)
+    }, PASS_SUCCESS_RETRY_MS)
+    return () => clearInterval(timer)
+  }, [waitingForPass])
 
   // 分析が完了・失敗した、失敗の表示を閉じた、のあとに取り直す
   // (失敗時はクレジットが返却され、完了時はセッションが増えるため、残高と一覧も取り直す)
@@ -159,6 +188,19 @@ function DashboardContent() {
     setSelectedPack(null); setCouponCode(''); setPurchaseError(''); setPurchaseLoading(false)
   }
 
+  const handleOpenPassModal = () => { setPassError(''); setShowPassModal(true) }
+  const handleClosePassModal = () => { setShowPassModal(false); setPassError(''); setPassLoading(false) }
+  const handlePurchasePass = async () => {
+    setPassLoading(true); setPassError('')
+    try {
+      const { url } = await payments.createPassCheckout()
+      window.location.href = url
+    } catch (err: unknown) {
+      setPassError(err instanceof Error ? err.message : '決済の開始に失敗しました')
+      setPassLoading(false)
+    }
+  }
+
   const selectedPackOption = selectedPack ? packOptions?.find(o => o.pack === selectedPack) ?? null : null
 
   // グラフ右上に表示する現行エンジン表記（ユーザーの目標資格からモードを決定）
@@ -194,6 +236,15 @@ function DashboardContent() {
           onClose={handleClosePurchaseModal}
           loading={purchaseLoading}
           error={purchaseError}
+        />
+      )}
+      {showPassModal && passOffer && (
+        <PassConfirmModal
+          offer={passOffer}
+          onConfirm={handlePurchasePass}
+          onClose={handleClosePassModal}
+          loading={passLoading}
+          error={passError}
         />
       )}
 
@@ -264,6 +315,9 @@ function DashboardContent() {
               />
             )}
 
+            {/* 90日パス利用中（分析の状況カードと3ステップ案内の下に置く） */}
+            {activePass && <PassStatusCard pass={activePass} />}
+
             {/* おめでとう通知（承認時・初回のみ） */}
             {showMentorCongrats && (
               <div style={{ background: 'var(--teal-l)', border: '1px solid var(--teal)', borderRadius: 'var(--r)', padding: '16px 20px', marginBottom: '1.25rem', display: 'flex', alignItems: 'flex-start', gap: 14 }}>
@@ -299,6 +353,13 @@ function DashboardContent() {
             {paymentStatus === 'success' && (
               <div style={{ background: 'var(--teal-l)', border: '0.5px solid var(--teal)', borderRadius: 'var(--rs)', padding: '12px 16px', fontSize: 13, color: 'var(--teal)', fontWeight: 500, marginBottom: '1.25rem' }}>
                 購入完了！クレジットが追加されました。
+              </div>
+            )}
+            {paymentStatus === 'pass_success' && (
+              <div style={{ background: 'var(--teal-l)', border: '0.5px solid var(--teal)', borderRadius: 'var(--rs)', padding: '12px 16px', fontSize: 13, color: 'var(--teal)', fontWeight: 500, marginBottom: '1.25rem' }} role="status">
+                {activePass
+                  ? `購入完了！90日パスをご利用いただけます（${new Date(activePass.ends_at).toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' })}まで・分析${activePass.analysis_limit}回分）。`
+                  : '購入が完了しました。パスの反映まで少し時間がかかることがあります。しばらくしても表示されない場合は、ページを再読み込みしてください。'}
               </div>
             )}
             {paymentStatus === 'cancel' && (
@@ -379,11 +440,15 @@ function DashboardContent() {
             />
 
             {/* クレジット購入（残高が少ないときのみホームに表示。通常はプロフィール側アカウント設定） */}
-            {user && user.credits <= LOW_CREDIT_THRESHOLD ? (
+            {/* 90日パスの利用中は出さない（上の「90日パス利用中」が代わりになる） */}
+            {user && !activePass && user.credits <= LOW_CREDIT_THRESHOLD ? (
               <CreditPurchaseCard
                 packs={packOptions}
                 onSelect={handleOpenPurchaseModal}
                 note={`残りクレジットが少なくなっています（現在 ${user.credits} クレジット）`}
+                passOffer={passOffer}
+                activePass={activePass}
+                onSelectPass={handleOpenPassModal}
               />
             ) : (
               <p style={{ fontSize: 12, color: 'var(--txt3)', margin: '0 0 0.75rem' }}>
@@ -434,6 +499,8 @@ function DashboardContent() {
             creditHistory={creditHistory}
             packs={packOptions}
             onSelectPack={handleOpenPurchaseModal}
+            passOffer={passOffer}
+            onSelectPass={handleOpenPassModal}
             onUserUpdate={setUser}
           />
         )}

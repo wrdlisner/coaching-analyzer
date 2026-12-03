@@ -424,6 +424,9 @@ html.dark .prose a { color: var(--purple); }
 .plan-price { font-size: 20px; font-weight: 700; color: var(--txt); }
 .plan-credits { font-size: 11px; color: var(--txt3); }
 .plan-save { font-size: 10px; font-weight: 600; color: var(--teal); }
+/* 90日パスの枠(パックの上に1つ。横幅いっぱい) */
+.plan.pass-plan { width: 100%; border-color: var(--purple); background: var(--purple-l); }
+.plan.pass-plan:disabled { cursor: default; opacity: 0.75; }
 
 /* ── Session card parts ─────────────────────────────── */
 .session-date { font-size: 13px; font-weight: 500; color: var(--txt); margin-bottom: 4px; }

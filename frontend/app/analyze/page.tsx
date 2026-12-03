@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { auth, analyze, getToken, AnalysisTier, JobStage, UploadError } from '@/lib/api'
+import { auth, analyze, getToken, ActivePass, AnalysisTier, JobStage, UploadError, UserInfo } from '@/lib/api'
 import { RECORDING_GUIDE_ENABLED, RECORDING_GUIDE_PATH } from '@/lib/features'
 
 type Step = 1 | 2 | 3
@@ -33,13 +33,37 @@ function currentStageIndex(phase: Phase, stage: JobStage | null): number {
   return 1
 }
 
-function disclaimerItems(credits: number): string[] {
+// この分析を何で払うか。サーバーの受付と同じ順序で決める:
+// 有効な90日パスの残りが足りればパス、足りなければクレジット、どちらも足りなければ null
+type PaySource = 'pass' | 'credit' | null
+
+function paySourceFor(cost: number, credits: number, pass: ActivePass | null): PaySource {
+  if (pass && pass.analysis_remaining >= cost) return 'pass'
+  if (credits >= cost) return 'credit'
+  return null
+}
+
+// クレジット消費の同意文。90日パスで払える場合はパスの文言にし、クレジットに切り替わる場合はその旨を足す
+function chargeConsentItem(credits: number, pass: ActivePass | null): string {
+  if (!pass) {
+    return '分析にクレジットを消費することに同意します（通常分析: 1 ／ ディープ分析: 2、現在: ' + credits + ' クレジット）'
+  }
+  const standard = TIER_INFO.standard.credits
+  const deep = TIER_INFO.deep.credits
+  let text = `90日パスを利用します（あと${pass.analysis_remaining}回分。通常分析1回につき${standard}回分、ディープ分析1回につき${deep}回分を消費）`
+  if (pass.analysis_remaining < deep) {
+    text += `。ディープ分析はパスの残りが足りないため、クレジットを消費します（${deep}クレジット、現在: ${credits} クレジット）`
+  }
+  return text
+}
+
+function disclaimerItems(credits: number, pass: ActivePass | null): string[] {
   return [
     '本ツールのセッション分析はAI（Claude）が自動的に行います',
     '分析結果はICF公式の評価ではなく、参考情報です',
     '分析データはサービス改善のために利用される場合があります（データには個人が特定される情報は含まれません）',
     '文字起こしテキストが逐語録ダウンロード機能のため分析結果と共に保存されること（180日後に自動削除・音声ファイルは分析後に即削除）に同意します',
-    '分析にクレジットを消費することに同意します（通常分析: 1 ／ ディープ分析: 2、現在: ' + credits + ' クレジット）',
+    chargeConsentItem(credits, pass),
   ]
 }
 
@@ -49,8 +73,9 @@ function formatMb(bytes: number): string {
 
 // アップロードの失敗を画面の文言に直す。HTTPステータスなどの生の文字列は出さない。
 // 「クレジットは消費されていません」は、ジョブが作られていないことと残高を確認できたときだけ入れる
-function uploadErrorMessage(err: unknown, confirmedNoCharge: boolean): string {
-  const noCharge = confirmedNoCharge ? 'クレジットは消費されていません。' : ''
+// (90日パスで払うはずだった分析では「パスの利用回数は消費されていません」)
+function uploadErrorMessage(err: unknown, confirmedNoCharge: boolean, byPass: boolean): string {
+  const noCharge = !confirmedNoCharge ? '' : byPass ? 'パスの利用回数は消費されていません。' : 'クレジットは消費されていません。'
   if (err instanceof UploadError) {
     if (err.kind === 'rejected' && err.detail) return err.detail
     if (err.kind === 'too_large') {
@@ -88,7 +113,13 @@ export default function AnalyzePage() {
   const [step, setStep] = useState<Step>(1)
   const [credits, setCredits] = useState<number>(0)
   // 同意の状態は項目数から作る(項目を足したときにチェック漏れのまま進めないように)
-  const [consents, setConsents] = useState<boolean[]>(() => disclaimerItems(0).map(() => false))
+  const [consents, setConsents] = useState<boolean[]>(() => disclaimerItems(0, null).map(() => false))
+  // 有効な90日パス(無ければ null)。残高と一緒に取り直す
+  const [activePass, setActivePass] = useState<ActivePass | null>(null)
+  const applyBalance = useCallback((u: UserInfo) => {
+    setCredits(u.credits)
+    setActivePass(u.active_pass ?? null)
+  }, [])
   const [file, setFile] = useState<File | null>(null)
   const [sessionType, setSessionType] = useState<SessionType>('initial')
   const [analysisTier, setAnalysisTier] = useState<AnalysisTier>('standard')
@@ -113,7 +144,7 @@ export default function AnalyzePage() {
   // ポーリングの中から「いま何を表示しているか」を見るための控え
   const viewRef = useRef({ step, phase, consented: false })
 
-  const items = disclaimerItems(credits)
+  const items = disclaimerItems(credits, activePass)
   const allConsentsChecked = items.every((_, i) => consents[i] === true)
   viewRef.current = { step, phase, consented: allConsentsChecked }
   const isUploading = step === 3 && phase === 'uploading'
@@ -124,7 +155,7 @@ export default function AnalyzePage() {
       return
     }
     auth.getMe().then((u) => {
-      setCredits(u.credits)
+      applyBalance(u)
       setFirstTimer(u.first_analysis_at === null)
     }).catch(() => router.push('/login'))
     // 処理中のジョブがあれば、進み具合の表示から再開する
@@ -147,7 +178,7 @@ export default function AnalyzePage() {
         })
       }
     }).catch(() => {})
-  }, [router])
+  }, [router, applyBalance])
 
   // アップロード中だけ、ページを離れる前にブラウザ標準の確認を出す(受付後は出さない)
   useEffect(() => {
@@ -193,8 +224,8 @@ export default function AnalyzePage() {
           if (viewRef.current.step === 3 && viewRef.current.phase === 'processing') {
             setStep(viewRef.current.consented ? 2 : 1)
           }
-          // 失敗時はバックエンドがクレジットを返却するため、残高を取り直して反映する
-          auth.getMe().then((u) => setCredits(u.credits)).catch(() => {})
+          // 失敗時はバックエンドがクレジット(またはパスの回数)を戻すため、残高を取り直して反映する
+          auth.getMe().then(applyBalance).catch(() => {})
         } else {
           setStage(status.stage)
         }
@@ -211,7 +242,7 @@ export default function AnalyzePage() {
       stopped = true
       clearInterval(timer)
     }
-  }, [jobId, router])
+  }, [jobId, router, applyBalance])
 
   const handleFileChange = (selected: File | null) => {
     if (!selected) return
@@ -241,14 +272,16 @@ export default function AnalyzePage() {
     setCompletedSessionId(null)
     setPhase('processing')
     setJobId(newJobId)
-    // 受付時にクレジットが減算されるので、残高を取り直す
-    auth.getMe().then((u) => setCredits(u.credits)).catch(() => {})
+    // 受付時にクレジット(またはパスの回数)が減算されるので、残高を取り直す
+    auth.getMe().then(applyBalance).catch(() => {})
   }
 
   const handleStartAnalysis = async () => {
     if (!file) return
     const target = file
     const tier = analysisTier
+    // この分析をパスで払うはずだったか(失敗時の文言に使う)
+    const byPass = paySourceFor(TIER_INFO[tier].credits, credits, activePass) === 'pass'
     setError(null)
     setReportState('idle')
     setUpload({ loaded: 0, total: target.size })
@@ -306,11 +339,11 @@ export default function AnalyzePage() {
       }
 
       const balanceOk = await auth.getMe()
-        .then((u) => { setCredits(u.credits); return true })
+        .then((u) => { applyBalance(u); return true })
         .catch(() => false)
       if (attemptId) analyze.markAttemptFailed(attemptId, uploadErrorDetail(err)).catch(() => {})
 
-      setError({ message: uploadErrorMessage(err, lookupOk && balanceOk), attemptId })
+      setError({ message: uploadErrorMessage(err, lookupOk && balanceOk, byPass), attemptId })
       setStep(2)
     }
   }
@@ -335,6 +368,9 @@ export default function AnalyzePage() {
 
   const cost = TIER_INFO[analysisTier].credits
   const afterCredits = credits - cost
+  // 選んでいる分析プランを何で払うか / 通常分析を1回でも払えるか
+  const paySource = paySourceFor(cost, credits, activePass)
+  const canStart = paySourceFor(TIER_INFO.standard.credits, credits, activePass) !== null
   const stageNow = currentStageIndex(phase, stage)
   const uploadPct = upload.total > 0 ? Math.min(100, Math.floor((upload.loaded / upload.total) * 100)) : 0
   const showLargeVideoNote = !!file && file.name.toLowerCase().endsWith('.mp4') && file.size > LARGE_VIDEO_BYTES
@@ -382,10 +418,24 @@ export default function AnalyzePage() {
 
         {/* Credit balance badge (persistent across steps) */}
         <div className="mb-6 rounded-lg border border-[var(--purple-l)] bg-[var(--purple-l)]/60 px-4 py-3">
+          {activePass && (
+            <div className="flex items-center justify-center gap-2 text-sm mb-1">
+              <span className="text-gray-500">🎫 90日パス</span>
+              <span className="font-bold text-gray-800">あと {activePass.analysis_remaining}回分</span>
+              {step === 2 && paySource === 'pass' && (
+                <>
+                  <span className="text-gray-400">→</span>
+                  <span className="font-bold text-[var(--purple)]">
+                    分析後 あと {activePass.analysis_remaining - cost}回分
+                  </span>
+                </>
+              )}
+            </div>
+          )}
           <div className="flex items-center justify-center gap-2 text-sm">
             <span className="text-gray-500">💳 クレジット</span>
             <span className="font-bold text-gray-800">現在 {credits}</span>
-            {step === 2 && (
+            {step === 2 && paySource !== 'pass' && (
               <>
                 <span className="text-gray-400">→</span>
                 <span className={`font-bold ${afterCredits < 0 ? 'text-red-500' : 'text-[var(--purple)]'}`}>
@@ -394,8 +444,15 @@ export default function AnalyzePage() {
               </>
             )}
           </div>
+          {step === 2 && activePass && paySource === 'credit' && (
+            <p className="text-center text-xs text-amber-700 mt-1">
+              パスの残りが足りないため、この分析はクレジットを消費します
+            </p>
+          )}
           <p className="text-center text-xs text-gray-400 mt-1">
-            分析が失敗した場合、消費したクレジットは自動的に返却されます
+            {activePass
+              ? '分析が失敗した場合、パスの利用回数は消費されません（クレジットで払った場合は自動的に返却されます）'
+              : '分析が失敗した場合、消費したクレジットは自動的に返却されます'}
           </p>
         </div>
 
@@ -489,12 +546,12 @@ export default function AnalyzePage() {
 
             <button
               onClick={() => setStep(2)}
-              disabled={!allConsentsChecked || credits < 1}
+              disabled={!allConsentsChecked || !canStart}
               className="btn-primary w-full mt-4 py-3"
             >
-              {credits < 1 ? 'クレジット不足' : '次へ：ファイル選択'}
+              {!canStart ? 'クレジット不足' : '次へ：ファイル選択'}
             </button>
-            {credits < 1 && (
+            {!canStart && (
               <p className="text-center text-xs text-red-500 mt-2">
                 クレジットが不足しています。フィードバックやXシェアで獲得できます。
               </p>
@@ -524,7 +581,8 @@ export default function AnalyzePage() {
               <div className="flex flex-col sm:flex-row gap-3">
                 {(Object.keys(TIER_INFO) as AnalysisTier[]).map((tierKey) => {
                   const info = TIER_INFO[tierKey]
-                  const insufficient = credits < info.credits
+                  const tierSource = paySourceFor(info.credits, credits, activePass)
+                  const insufficient = tierSource === null
                   return (
                     <label
                       key={tierKey}
@@ -550,7 +608,7 @@ export default function AnalyzePage() {
                         <span className={`ml-auto text-xs font-medium rounded-full px-2 py-0.5 ${
                           tierKey === 'deep' ? 'bg-[var(--purple-l)] text-[var(--purple)]' : 'bg-gray-100 text-gray-600'
                         }`}>
-                          {info.credits}クレジット
+                          {tierSource === 'pass' ? `パス${info.credits}回分` : `${info.credits}クレジット`}
                         </span>
                       </div>
                       <p className="text-xs text-gray-500 mt-2 leading-relaxed">{info.desc}</p>
@@ -663,10 +721,10 @@ export default function AnalyzePage() {
               </button>
               <button
                 onClick={handleStartAnalysis}
-                disabled={!file || credits < TIER_INFO[analysisTier].credits}
+                disabled={!file || paySource === null}
                 className="btn-primary flex-1 py-3"
               >
-                {TIER_INFO[analysisTier].label}を開始する（{TIER_INFO[analysisTier].credits}クレジット）
+                {TIER_INFO[analysisTier].label}を開始する（{paySource === 'pass' ? `パス${cost}回分` : `${cost}クレジット`}）
               </button>
             </div>
           </div>

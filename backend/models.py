@@ -50,6 +50,16 @@ class User(Base):
     coupons = relationship("Coupon", back_populates="user")
     mentor_profile = relationship("Mentor", back_populates="user", uselist=False)
     identities = relationship("UserIdentity", back_populates="user", cascade="all, delete-orphan")
+    passes = relationship("Pass", back_populates="user", order_by="Pass.ends_at")
+
+    @property
+    def active_pass(self):
+        """いま使える期間パス(複数あれば終了が早いもの)の要約。無ければ None"""
+        now = datetime.now(timezone.utc)
+        for p in self.passes:
+            if p.is_active(now):
+                return p.summary(now)
+        return None
 
     @property
     def guide_emails(self) -> bool:
@@ -165,10 +175,67 @@ class AnalysisJob(Base):
     notified_at = Column(DateTime, nullable=True)    # 完了・失敗メールを送った時刻(二重送信の防止)
     dismissed_at = Column(DateTime, nullable=True)   # 利用者が失敗の表示を閉じた時刻
     reported_at = Column(DateTime, nullable=True)    # 利用者が「不具合を報告」を押した時刻
-    # 失敗時に返却したクレジット数。NULL = この列の導入前のジョブ(error_message が文言として完結している)
+    # 失敗時に戻した数(クレジット払いは返却したクレジット数、パス払いはパスに戻した回数分)。
+    # NULL = この列の導入前のジョブ(error_message が文言として完結している)
     refunded_credits = Column(Integer, nullable=True)
+    # 何で払ったか: 'credit' / 'pass'。NULL = この列の導入前のジョブ(credit 扱い)
+    paid_with = Column(String(16), nullable=True)
+    # パスで払った場合の passes.id
+    pass_id = Column(UUID(as_uuid=True), ForeignKey("passes.id"), nullable=True)
+    # 消費した回数(通常1、ディープ2)。NULL = この列の導入前のジョブ(analysis_tier から決める)
+    cost_units = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+def _as_utc(value: datetime) -> datetime:
+    """DBから読んだ時刻(タイムゾーン無しのUTC)を、タイムゾーン付きのUTCにそろえる"""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+class Pass(Base):
+    """期間パス(一定期間、上限回数まで分析できる)。購入1回につき1行。
+
+    有効 = starts_at <= now < ends_at かつ analysis_used < analysis_limit。
+    analysis_used には、通常分析で1、ディープ分析で2を足す(分析が失敗したら戻す)。
+    """
+    __tablename__ = "passes"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    product = Column(String(32), nullable=False)             # 'icf_exam_90d'
+    starts_at = Column(DateTime, nullable=False)             # 購入確定時
+    ends_at = Column(DateTime, nullable=False)               # 開始 + 有効日数
+    analysis_limit = Column(Integer, nullable=False)         # 購入時点の上限(回数分)
+    analysis_used = Column(Integer, nullable=False, default=0, server_default="0")
+    price_paid_jpy = Column(Integer, nullable=True)          # Stripe の amount_total
+    checkout_session_id = Column(String(255), unique=True, nullable=False)  # 二重作成の防止
+    expiry_notified_at = Column(DateTime, nullable=True)     # 期限前メールを送った時刻
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    user = relationship("User", back_populates="passes")
+
+    @property
+    def analysis_remaining(self) -> int:
+        return max(0, self.analysis_limit - (self.analysis_used or 0))
+
+    def is_active(self, now: datetime) -> bool:
+        return _as_utc(self.starts_at) <= now < _as_utc(self.ends_at) and self.analysis_remaining > 0
+
+    def days_left(self, now: datetime) -> int:
+        """残り日数(端数は切り上げ。最終日は1)"""
+        seconds = (_as_utc(self.ends_at) - now).total_seconds()
+        return max(0, -(-int(seconds) // 86400))
+
+    def summary(self, now: datetime) -> dict:
+        return {
+            "product": self.product,
+            "ends_at": self.ends_at,
+            "days_left": self.days_left(now),
+            "analysis_limit": self.analysis_limit,
+            "analysis_used": self.analysis_used or 0,
+            "analysis_remaining": self.analysis_remaining,
+        }
 
 
 class EmailLog(Base):

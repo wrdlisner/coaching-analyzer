@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 import email_utils
 import job_service
 import models
+import pass_service
 import schemas
 import auth as auth_utils
 from database import get_db, SessionLocal
@@ -210,10 +211,11 @@ def _run_analysis(job_id: UUID, user_id: UUID, input_path: Path, suffix: str, se
         )
         if job.status == "failed":
             # 打ち切り(返却済み)のあとで処理が完走した。結果は保存して completed に上書きする。
-            # クレジットの再徴収はしない。失敗メールは送信済みなので、完了メールを送れるよう印を外す
+            # クレジット・パスの回数の再徴収はしない。失敗メールは送信済みなので、完了メールを送れるよう印を外す
             logger.warning(
                 f"[job {job_id}] 打ち切り後に分析が完走しました。completed に上書きします"
-                f"(返却済み {job.refunded_credits} クレジットは再徴収しません)"
+                f"(戻し済みの {job.refunded_credits} "
+                f"{'回分(パス)' if job_service.paid_with_pass(job) else 'クレジット'}は再徴収しません)"
             )
             job.error_message = None
             job.notified_at = None
@@ -411,24 +413,34 @@ async def analyze_audio(
         )
 
     try:
-        # クレジットを受付時に原子的に減算する
-        # （残高チェックと減算を1つのUPDATEで行い、同時アップロードによる二重消費を防ぐ。
-        #   分析失敗時は job_service.fail_job で返却する）
+        # 受付時に、消費を原子的に行う(分析失敗時は job_service.fail_job で戻す)。
+        # 1. 有効な期間パスがあり、残りが今回の回数分以上なら、パスで払う
+        # 2. パスで払えなければ、クレジットで払う(パスの残り1回分でディープ分析を選んだ場合もここ)
+        # 3. どちらも足りなければ 402
         cost = tier["credits"]
-        updated = (
-            db.query(models.User)
-            .filter(
-                models.User.id == current_user.id,
-                models.User.credits >= cost,
+        now = job_service.utcnow()
+        pass_id = pass_service.consume(db, current_user.id, cost, now)
+        if pass_id is None:
+            # 残高チェックと減算を1つのUPDATEで行い、同時アップロードによる二重消費を防ぐ
+            updated = (
+                db.query(models.User)
+                .filter(
+                    models.User.id == current_user.id,
+                    models.User.credits >= cost,
+                )
+                .update({models.User.credits: models.User.credits - cost}, synchronize_session=False)
             )
-            .update({models.User.credits: models.User.credits - cost}, synchronize_session=False)
-        )
-        if not updated:
-            raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=f"クレジットが不足しています（{tier['label']}には{cost}クレジット必要です）",
-            )
-        db.add(models.Credit(user_id=current_user.id, amount=-cost, reason="analysis"))
+            if not updated:
+                if pass_service.get_active_pass(db, current_user.id, now) is not None:
+                    detail = (
+                        f"パスの残り回数とクレジットが不足しています"
+                        f"（{tier['label']}にはパスの{cost}回分、または{cost}クレジットが必要です）"
+                    )
+                else:
+                    detail = f"クレジットが不足しています（{tier['label']}には{cost}クレジット必要です）"
+                raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=detail)
+            # パスで払ったときは credits 台帳に行を作らない
+            db.add(models.Credit(user_id=current_user.id, amount=-cost, reason="analysis"))
 
         # ジョブをDBに登録
         job = models.AnalysisJob(
@@ -437,6 +449,9 @@ async def analyze_audio(
             analysis_tier=analysis_tier,
             original_filename=filename[:255],
             file_size_bytes=file_size,
+            paid_with=job_service.PAID_WITH_PASS if pass_id else job_service.PAID_WITH_CREDIT,
+            pass_id=pass_id,
+            cost_units=cost,
         )
         db.add(job)
         db.commit()

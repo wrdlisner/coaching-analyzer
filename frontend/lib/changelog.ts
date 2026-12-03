@@ -1,12 +1,33 @@
 export type ChangeType = 'new' | 'fix' | 'improve'
 
+// 切り替えが済むまで出さない項目の条件(バックエンドの設定値で決まる)
+//   pack_revised: クレジットパックの新価格が適用されている(PACK_PRICING_EFFECTIVE_AT)
+//   pass_on_sale: 90日パスを販売している(PASS_SALES_ENABLED)
+export type ChangeCondition = 'pack_revised' | 'pass_on_sale'
+
 export interface ChangeEntry {
   date: string
   version?: string
-  changes: { type: ChangeType; text: string }[]
+  changes: { type: ChangeType; text: string; when?: ChangeCondition }[]
+}
+
+// 条件つきの項目を、いま満たしている条件だけに絞る。項目が無くなった日付は丸ごと外す
+export function visibleChangelog(met: Record<ChangeCondition, boolean>): ChangeEntry[] {
+  return changelog
+    .map(entry => ({ ...entry, changes: entry.changes.filter(c => !c.when || met[c.when]) }))
+    .filter(entry => entry.changes.length > 0)
 }
 
 export const changelog: ChangeEntry[] = [
+  {
+    // 発売日。価格の切り替え・パスの発売が済むまで、それぞれの行は出ない(when)。
+    // 発売日が変わったら date を直すこと
+    date: '2026-12-03',
+    changes: [
+      { type: 'new', when: 'pass_on_sale', text: '「ICF試験対策 90日パス」を追加。90日間、分析40回分まで定額で利用できます（通常分析は1回分、ディープ分析は2回分を消費）。パスの利用中は、お持ちのクレジットは消費されません' },
+      { type: 'improve', when: 'pack_revised', text: 'クレジットパックの価格を改定（3回パック ¥1,400、10回パック ¥4,500。1回分は ¥500 のまま）。購入済みのクレジットはそのままお使いいただけます' },
+    ],
+  },
   {
     // 録音の準備ガイドを公開したら(NEXT_PUBLIC_RECORDING_GUIDE_ENABLED=true)、
     // 「録音の準備ガイドを追加（/guide/recording）」の1行をここに足す

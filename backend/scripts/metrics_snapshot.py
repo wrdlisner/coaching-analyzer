@@ -10,6 +10,7 @@ coachmark 週次メトリクス・スナップショット（読み取り専用�
   STRIPE_SECRET_KEY があれば売上は Stripe の実績(成功した決済の合計)、
   なければ DB の記録から出す。credits.amount_jpy(実支払額。クーポン適用後)がある購入はその値、
   NULL の購入(記録を始める前=価格改定前)だけ改定前の定価表で推定する。
+  90日パスの売上(passes.price_paid_jpy)は、DBの記録から出す月売上に合算する。
 
 書き込みは一切しない。読み取り専用ロールで接続すること(README参照)。
 """
@@ -98,6 +99,39 @@ def build(conn):
     for r in est_by_month:
         paid = r["amount_jpy"] if r["amount_jpy"] is not None else LEGACY_PACK_PRICE.get(r["amount"], 0)
         est[r["ym"]] = est.get(r["ym"], 0) + paid
+
+    # --- 90日パス ---
+    pass_total = one(conn, "SELECT count(*) FROM passes")
+    pass_w0 = one(conn, "SELECT count(*) FROM passes WHERE created_at >= :t", t=w0)
+    pass_revenue_total = one(conn, "SELECT coalesce(sum(price_paid_jpy), 0) FROM passes")
+    pass_revenue_w0 = one(conn, "SELECT coalesce(sum(price_paid_jpy), 0) FROM passes WHERE created_at >= :t", t=w0)
+    pass_active = one(conn, """
+        SELECT count(*) FROM passes
+        WHERE starts_at <= :n AND ends_at > :n AND analysis_used < analysis_limit""", n=now)
+    pass_usage = conn.execute(text(
+        "SELECT round(avg(analysis_used), 1), max(analysis_used) FROM passes"
+    )).first()
+    pass_buyers = one(conn, "SELECT count(DISTINCT user_id) FROM passes")
+    # クレジット→パス転換: 最初のパスより前に、クレジットを買っていた人
+    pass_from_credit = one(conn, """
+        SELECT count(*) FROM (
+          SELECT user_id, min(created_at) AS first_pass FROM passes GROUP BY user_id
+        ) f WHERE EXISTS (
+          SELECT 1 FROM credits c
+          WHERE c.user_id = f.user_id AND c.reason = 'purchase' AND c.created_at < f.first_pass)""")
+    # 期限切れパスの持ち主と、そのうち、あとから別のパスを買った人
+    pass_expired_owners = one(conn, "SELECT count(DISTINCT user_id) FROM passes WHERE ends_at <= :n", n=now)
+    pass_repurchased = one(conn, """
+        SELECT count(DISTINCT p.user_id) FROM passes p
+        WHERE p.ends_at <= :n AND EXISTS (
+          SELECT 1 FROM passes q WHERE q.user_id = p.user_id AND q.starts_at > p.starts_at)""", n=now)
+    pass_by_month = q(conn, """
+        SELECT to_char(created_at, 'YYYY-MM') AS ym, coalesce(sum(price_paid_jpy), 0) AS yen
+        FROM passes WHERE created_at >= :t GROUP BY 1""",
+        t=now - timedelta(days=100))
+    # 月売上は「クレジット + パス」の合計で出す
+    for r in pass_by_month:
+        est[r["ym"]] = est.get(r["ym"], 0) + int(r["yen"])
     actual = stripe_revenue_by_month(3)
 
     # --- 継続(分析ベース): 先月分析した人のうち今月も分析した割合 ---
@@ -157,8 +191,18 @@ def build(conn):
         lines.append(f"| 売上 {this_month}(Stripe実績) | {yen(actual.get(this_month, 0))} |")
         lines.append(f"| 売上 {last_month}(Stripe実績) | {yen(actual.get(last_month, 0))} |")
     else:
-        lines.append(f"| 売上 {this_month}(DBの記録。実支払額の無い購入は改定前の定価で推定) | {yen(est.get(this_month, 0))} |")
-        lines.append(f"| 売上 {last_month}(DBの記録。実支払額の無い購入は改定前の定価で推定) | {yen(est.get(last_month, 0))} |")
+        note = "クレジット+パス。DBの記録。実支払額の無い購入は改定前の定価で推定"
+        lines.append(f"| 売上 {this_month}({note}) | {yen(est.get(this_month, 0))} |")
+        lines.append(f"| 売上 {last_month}({note}) | {yen(est.get(last_month, 0))} |")
+    lines.append(f"| パス購入数 累計 / 7日 | {pass_total} / {pass_w0} |")
+    lines.append(f"| パス売上 累計 / 7日 | {yen(int(pass_revenue_total))} / {yen(int(pass_revenue_w0))} |")
+    lines.append(f"| 有効なパス | {pass_active} |")
+    if pass_total:
+        lines.append(f"| パス1本あたりの分析回数分 平均 / 最大 | {pass_usage[0]} / {pass_usage[1]} |")
+    else:
+        lines.append("| パス1本あたりの分析回数分 平均 / 最大 | — |")
+    lines.append(f"| パス購入者のうち、先にクレジットを買っていた人 | {pass_from_credit} / {pass_buyers} |")
+    lines.append(f"| 期限切れパスの持ち主のうち、再購入した人 | {pass_repurchased} / {pass_expired_owners} |")
     lines.append(f"| 分析継続率 {last_month}→{this_month} | {ret if ret is not None else '—'}% (前月 {ret_prev if ret_prev is not None else '—'}%) |")
     lines.append(f"| 購入候補(分析経験あり・残クレジット0) | {zero_credit_experienced} |")
     lines.append(f"| フィードバック(30日) 件数/満足/精度 | {fb[0]} / {fb[1]} / {fb[2]} |")
