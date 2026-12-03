@@ -24,7 +24,7 @@ export default function TokushoPage() {
               {[
                 { label: '販売事業者名', value: 'SODEKO' },
                 { label: '代表者名', value: '袖川航平' },
-                { label: '所在地', value: '東京都中野3-9-4' },
+                { label: '所在地', value: '東京都中野区弥生町3-9-4' },
                 { label: '電話番号', value: '090-8432-2182' },
                 { label: 'メールアドレス', value: SUPPORT_EMAIL },
                 { label: 'サービス名', value: 'Coachmark' },
