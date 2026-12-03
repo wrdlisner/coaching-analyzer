@@ -207,6 +207,8 @@ def _run_migrations():
         "ALTER TABLE analysis_jobs ADD COLUMN refunded_credits INTEGER",
         # 初回分析までの導線(D): ご案内メールの配信停止(email_log テーブルは create_all で作られる)
         "ALTER TABLE users ADD COLUMN email_optout_at TIMESTAMP",
+        # パック価格の改定: 購入時の実支払額を残す(売上の集計用)
+        "ALTER TABLE credits ADD COLUMN amount_jpy INTEGER",
     ]
     with engine.connect() as conn:
         for sql in migrations:

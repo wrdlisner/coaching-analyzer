@@ -343,6 +343,8 @@ class AdminPurchaseResponse(BaseModel):
     user_name: str
     user_email: str
     credits: int
+    # 実支払額(クーポン適用後)。記録を始める前の購入は null
+    amount_jpy: Optional[int] = None
     created_at: UTCDatetime
 
 

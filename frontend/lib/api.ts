@@ -1,3 +1,5 @@
+import type { PackKey } from './offers'
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 
 // ---- Token management ----
@@ -654,7 +656,7 @@ export const notices = {
 // ---- Payments ----
 
 export const payments = {
-  async createCheckout(pack: '1' | '3' | '10', couponCode?: string): Promise<{ url: string }> {
+  async createCheckout(pack: PackKey, couponCode?: string): Promise<{ url: string }> {
     return apiRequest('POST', '/api/payments/checkout', { pack, coupon_code: couponCode || null })
   },
 }
@@ -779,6 +781,8 @@ export interface AdminPurchase {
   user_name: string
   user_email: string
   credits: number
+  // 実支払額(クーポン適用後)。記録を始める前の購入は null
+  amount_jpy?: number | null
   created_at: string
 }
 

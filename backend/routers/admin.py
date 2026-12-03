@@ -342,6 +342,7 @@ def list_purchases(
             user_name=name,
             user_email=email,
             credits=c.amount,
+            amount_jpy=c.amount_jpy,
             created_at=c.created_at,
         )
         for c, name, email in rows

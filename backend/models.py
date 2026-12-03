@@ -110,6 +110,9 @@ class Credit(Base):
         SAEnum("analysis", "feedback", "bonus", "referral", "purchase", "refund", name="credit_reason_enum"),
         nullable=False
     )
+    # 購入時の実支払額(Stripe の amount_total。クーポン適用後)。購入以外の行と、
+    # この列の導入前の購入は NULL(売上の集計では改定前の定価で推定する)
+    amount_jpy = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     user = relationship("User", back_populates="credit_records")

@@ -1,5 +1,7 @@
 // ダッシュボード共有の定数・小ユーティリティ
 
+import { PackKey, PackOffer, yen } from '@/lib/offers'
+
 export const REASON_LABELS: Record<string, string> = {
   analysis: '分析実行',
   feedback: 'フィードバック',
@@ -20,13 +22,20 @@ export function reasonBadgeClass(reason: string): string {
   return 'reason-badge reason-other'
 }
 
-export type PackOption = { pack: '1' | '3' | '10'; label: string; price: string; credits: number; save?: string }
+export type PackOption = { pack: PackKey; label: string; price: string; credits: number; save?: string }
 
-export const PACK_OPTIONS: PackOption[] = [
-  { pack: '1',  label: '1回',      price: '¥500',   credits: 1 },
-  { pack: '3',  label: '3回パック', price: '¥1,200', credits: 3,  save: '¥300お得' },
-  { pack: '10', label: '10回パック', price: '¥3,500', credits: 10, save: '¥1,500お得' },
-]
+const PACK_LABELS: Record<PackKey, string> = { '1': '1回', '3': '3回パック', '10': '10回パック' }
+
+// 購入画面に出すパック。金額はAPI(/api/payments/pack-offer)の値から作る(ここに金額を書かない)
+export function toPackOptions(packs: PackOffer[]): PackOption[] {
+  return packs.map(p => ({
+    pack: p.pack,
+    label: PACK_LABELS[p.pack] ?? `${p.credits}回パック`,
+    price: yen(p.price_jpy),
+    credits: p.credits,
+    save: p.save_jpy > 0 ? `${yen(p.save_jpy)}お得` : undefined,
+  }))
+}
 
 // 登録特典のクレジット数。backend/user_service.py の SIGNUP_BONUS_CREDITS と一致させること
 // (3ステップ案内・サンプルレポートの文言に使う。通常分析は1回1クレジット)

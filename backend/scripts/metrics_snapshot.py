@@ -8,7 +8,8 @@ coachmark 週次メトリクス・スナップショット（読み取り専用�
 
   --out を付けると、metrics.md の先頭(## 最新スナップショット の直下)に今回分を挿入する。
   STRIPE_SECRET_KEY があれば売上は Stripe の実績(成功した決済の合計)、
-  なければ credits テーブルのパック数から推定(クーポン割引は反映されない → 「推定」と明記される)。
+  なければ DB の記録から出す。credits.amount_jpy(実支払額。クーポン適用後)がある購入はその値、
+  NULL の購入(記録を始める前=価格改定前)だけ改定前の定価表で推定する。
 
 書き込みは一切しない。読み取り専用ロールで接続すること(README参照)。
 """
@@ -20,7 +21,9 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import create_engine, text
 
-PACK_PRICE = {1: 500, 3: 1200, 10: 3500}  # credits -> yen (routers/payments.py PACK_CONFIG と同期)
+# 改定前の定価(credits -> yen)。credits.amount_jpy が NULL の購入にだけ使う。
+# 価格を変えてもこの表は変えない(過去月の売上が動いてしまうため)。pricing.PACK_PRICES_BEFORE_REVISION と同じ値
+LEGACY_PACK_PRICE = {1: 500, 3: 1200, 10: 3500}
 
 
 def q(conn, sql, **params):
@@ -88,12 +91,13 @@ def build(conn):
         ) r""")
     pack_mix = q(conn, "SELECT amount AS credits, count(*) AS n FROM credits WHERE reason='purchase' GROUP BY 1 ORDER BY 1")
     est_by_month = q(conn, """
-        SELECT to_char(created_at, 'YYYY-MM') AS ym, amount, count(*) AS n
-        FROM credits WHERE reason='purchase' AND created_at >= :t GROUP BY 1, 2""",
+        SELECT to_char(created_at, 'YYYY-MM') AS ym, amount, amount_jpy
+        FROM credits WHERE reason='purchase' AND created_at >= :t""",
         t=now - timedelta(days=100))
     est = {}
     for r in est_by_month:
-        est[r["ym"]] = est.get(r["ym"], 0) + PACK_PRICE.get(r["amount"], 0) * r["n"]
+        paid = r["amount_jpy"] if r["amount_jpy"] is not None else LEGACY_PACK_PRICE.get(r["amount"], 0)
+        est[r["ym"]] = est.get(r["ym"], 0) + paid
     actual = stripe_revenue_by_month(3)
 
     # --- 継続(分析ベース): 先月分析した人のうち今月も分析した割合 ---
@@ -153,8 +157,8 @@ def build(conn):
         lines.append(f"| 売上 {this_month}(Stripe実績) | {yen(actual.get(this_month, 0))} |")
         lines.append(f"| 売上 {last_month}(Stripe実績) | {yen(actual.get(last_month, 0))} |")
     else:
-        lines.append(f"| 売上 {this_month}(推定・クーポン未反映) | {yen(est.get(this_month, 0))} |")
-        lines.append(f"| 売上 {last_month}(推定・クーポン未反映) | {yen(est.get(last_month, 0))} |")
+        lines.append(f"| 売上 {this_month}(DBの記録。実支払額の無い購入は改定前の定価で推定) | {yen(est.get(this_month, 0))} |")
+        lines.append(f"| 売上 {last_month}(DBの記録。実支払額の無い購入は改定前の定価で推定) | {yen(est.get(last_month, 0))} |")
     lines.append(f"| 分析継続率 {last_month}→{this_month} | {ret if ret is not None else '—'}% (前月 {ret_prev if ret_prev is not None else '—'}%) |")
     lines.append(f"| 購入候補(分析経験あり・残クレジット0) | {zero_credit_experienced} |")
     lines.append(f"| フィードバック(30日) 件数/満足/精度 | {fb[0]} / {fb[1]} / {fb[2]} |")

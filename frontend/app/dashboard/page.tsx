@@ -8,7 +8,8 @@ import {
   UserInfo, SessionSummary, CreditRecord, Notice, CouponInfo, ProfileInsightPayload, ActiveJobResponse,
 } from '@/lib/api'
 import { engineBadgeLabel } from '@/lib/format'
-import { LOW_CREDIT_THRESHOLD } from '@/components/dashboard/constants'
+import { LOW_CREDIT_THRESHOLD, PackOption, toPackOptions } from '@/components/dashboard/constants'
+import { fetchPackOffer, PackKey } from '@/lib/offers'
 import PurchaseConfirmModal from '@/components/dashboard/PurchaseConfirmModal'
 import CreditGuideModal from '@/components/dashboard/CreditGuideModal'
 import ScoreTrendChart from '@/components/dashboard/ScoreTrendChart'
@@ -24,7 +25,6 @@ import GrowthReportsCard from '@/components/dashboard/GrowthReportsCard'
 import AnalysisStatusCard from '@/components/dashboard/AnalysisStatusCard'
 import FirstAnalysisSteps from '@/components/dashboard/FirstAnalysisSteps'
 import { RECORDING_GUIDE_ENABLED, RECORDING_GUIDE_PATH } from '@/lib/features'
-import { PACK_OPTIONS } from '@/components/dashboard/constants'
 
 // settings はタブには出さず、上部メニューの「アカウント設定」から開く
 type DashTab = 'home' | 'profile' | 'settings'
@@ -48,7 +48,9 @@ function DashboardContent() {
   const [couponList, setCouponList] = useState<CouponInfo[]>([])
   const [couponCode, setCouponCode] = useState('')
   const [showCreditGuide, setShowCreditGuide] = useState(false)
-  const [selectedPack, setSelectedPack] = useState<'1' | '3' | '10' | null>(null)
+  const [selectedPack, setSelectedPack] = useState<PackKey | null>(null)
+  // 販売中のパックと金額(APIから取得)。null = 取得中、[] = 取得できなかった
+  const [packOptions, setPackOptions] = useState<PackOption[] | null>(null)
   const [purchaseLoading, setPurchaseLoading] = useState(false)
   const [purchaseError, setPurchaseError] = useState('')
   const [isDark, setIsDark] = useState(false)
@@ -114,6 +116,7 @@ function DashboardContent() {
     notices.getLatest().then(setNotice).catch(() => {})
     insights.getMe().then(res => setInsight(res.payload)).catch(() => {})
     meta.getEngine().then(res => setEngineVersion(res.engine_version)).catch(() => {})
+    fetchPackOffer().then(res => setPackOptions(toPackOptions(res.packs))).catch(() => setPackOptions([]))
   }, [router])
 
   // 分析が完了・失敗した、失敗の表示を閉じた、のあとに取り直す
@@ -148,13 +151,15 @@ function DashboardContent() {
     }
   }
 
-  const handleOpenPurchaseModal = (pack: '1' | '3' | '10') => {
+  const handleOpenPurchaseModal = (pack: PackKey) => {
     setSelectedPack(pack); setCouponCode(''); setPurchaseError('')
   }
 
   const handleClosePurchaseModal = () => {
     setSelectedPack(null); setCouponCode(''); setPurchaseError(''); setPurchaseLoading(false)
   }
+
+  const selectedPackOption = selectedPack ? packOptions?.find(o => o.pack === selectedPack) ?? null : null
 
   // グラフ右上に表示する現行エンジン表記（ユーザーの目標資格からモードを決定）
   const currentEngineLabel = engineVersion
@@ -179,10 +184,10 @@ function DashboardContent() {
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg)', fontFamily: "'Hiragino Sans','Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif", fontSize: 14, color: 'var(--txt)' }}>
-      {showCreditGuide && <CreditGuideModal onClose={() => setShowCreditGuide(false)} />}
-      {selectedPack && (
+      {showCreditGuide && <CreditGuideModal packs={packOptions} onClose={() => setShowCreditGuide(false)} />}
+      {selectedPackOption && (
         <PurchaseConfirmModal
-          option={PACK_OPTIONS.find(o => o.pack === selectedPack)!}
+          option={selectedPackOption}
           couponCode={couponCode}
           onCouponChange={setCouponCode}
           onConfirm={handlePurchase}
@@ -376,6 +381,7 @@ function DashboardContent() {
             {/* クレジット購入（残高が少ないときのみホームに表示。通常はプロフィール側アカウント設定） */}
             {user && user.credits <= LOW_CREDIT_THRESHOLD ? (
               <CreditPurchaseCard
+                packs={packOptions}
                 onSelect={handleOpenPurchaseModal}
                 note={`残りクレジットが少なくなっています（現在 ${user.credits} クレジット）`}
               />
@@ -426,6 +432,7 @@ function DashboardContent() {
             user={user}
             couponList={couponList}
             creditHistory={creditHistory}
+            packs={packOptions}
             onSelectPack={handleOpenPurchaseModal}
             onUserUpdate={setUser}
           />

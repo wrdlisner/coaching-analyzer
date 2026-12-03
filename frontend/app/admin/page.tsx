@@ -6,7 +6,12 @@ import { admin, auth, adminNotices, adminMentors, adminPurchases, UserInfo, Admi
 
 type Tab = 'users' | 'feedbacks' | 'trends' | 'notices' | 'mentors' | 'purchases'
 
-const PACK_PRICE: Record<number, number> = { 1: 500, 3: 1200, 10: 3500 }
+// 改定前の定価。実支払額(amount_jpy)の記録が無い購入にだけ使う(価格を変えてもこの表は変えない)
+const LEGACY_PACK_PRICE: Record<number, number> = { 1: 500, 3: 1200, 10: 3500 }
+
+function purchaseAmount(p: AdminPurchase): number | null {
+  return p.amount_jpy ?? LEGACY_PACK_PRICE[p.credits] ?? null
+}
 
 function icfBadgeClass(level: string): string {
   if (level === 'pcc' || level === 'mcc') return 'icf-badge icf-pcc'
@@ -767,7 +772,7 @@ export default function AdminPage() {
         {/* ── 購入履歴タブ ── */}
         {tab === 'purchases' && (() => {
           const totalCredits = purchases.reduce((s, p) => s + p.credits, 0)
-          const estimatedRevenue = purchases.reduce((s, p) => s + (PACK_PRICE[p.credits] ?? 0), 0)
+          const estimatedRevenue = purchases.reduce((s, p) => s + (purchaseAmount(p) ?? 0), 0)
           return (
             <>
               {purchases.length > 0 && (
@@ -781,7 +786,7 @@ export default function AdminPage() {
                     <div className="kpi-val">{totalCredits}<span className="kpi-sub"> クレジット</span></div>
                   </div>
                   <div className="kpi-card">
-                    <div className="kpi-label">推定売上（定価ベース）</div>
+                    <div className="kpi-label">売上（クレジット）</div>
                     <div className="kpi-val">¥{estimatedRevenue.toLocaleString()}</div>
                   </div>
                 </div>
@@ -793,7 +798,7 @@ export default function AdminPage() {
                       <th>購入日時</th>
                       <th>ユーザー</th>
                       <th style={{ textAlign: 'center' }}>パック</th>
-                      <th style={{ textAlign: 'right' }}>定価</th>
+                      <th style={{ textAlign: 'right' }}>金額</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -815,7 +820,8 @@ export default function AdminPage() {
                           </span>
                         </td>
                         <td style={{ textAlign: 'right', fontWeight: 500, fontSize: 13 }}>
-                          {PACK_PRICE[p.credits] != null ? `¥${PACK_PRICE[p.credits].toLocaleString()}` : '—'}
+                          {purchaseAmount(p) != null ? `¥${purchaseAmount(p)!.toLocaleString()}` : '—'}
+                          {p.amount_jpy == null && <span style={{ fontSize: 10, color: 'var(--txt3)', marginLeft: 4 }}>定価</span>}
                         </td>
                       </tr>
                     ))}
@@ -826,7 +832,7 @@ export default function AdminPage() {
                 )}
               </div>
               <p style={{ marginTop: '0.75rem', fontSize: 12, color: 'var(--txt3)' }}>
-                合計 {purchases.length} 件 ※定価ベースの表示です（クーポン割引は反映されません）
+                合計 {purchases.length} 件 ※金額は実支払額（クーポン適用後）です。「定価」と付いた行は、実支払額の記録を始める前の購入で、当時の定価を表示しています
               </p>
             </>
           )

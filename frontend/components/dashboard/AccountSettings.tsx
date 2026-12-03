@@ -2,18 +2,20 @@
 
 import { UserInfo, CreditRecord, CouponInfo } from '@/lib/api'
 import { formatDate } from '@/lib/format'
-import { REASON_LABELS, reasonBadgeClass } from './constants'
+import { PackKey } from '@/lib/offers'
+import { PackOption, REASON_LABELS, reasonBadgeClass } from './constants'
 import CreditPurchaseCard from './CreditPurchaseCard'
 import ReferralCard from './ReferralCard'
 import LoginMethodsCard from './LoginMethodsCard'
 import GuideEmailCard from './GuideEmailCard'
 
 // アカウント設定(上部メニューから開く画面): ログイン方法・メールの受け取り・クレジット購入・保有クーポン・友達紹介・クレジット履歴
-export default function AccountSettings({ user, couponList, creditHistory, onSelectPack, onUserUpdate }: {
+export default function AccountSettings({ user, couponList, creditHistory, packs, onSelectPack, onUserUpdate }: {
   user: UserInfo
   couponList: CouponInfo[]
   creditHistory: CreditRecord[]
-  onSelectPack: (pack: '1' | '3' | '10') => void
+  packs: PackOption[] | null
+  onSelectPack: (pack: PackKey) => void
   onUserUpdate?: (user: UserInfo) => void
 }) {
   return (
@@ -24,7 +26,7 @@ export default function AccountSettings({ user, couponList, creditHistory, onSel
 
       <GuideEmailCard user={user} onUserUpdate={onUserUpdate} />
 
-      <CreditPurchaseCard onSelect={onSelectPack} />
+      <CreditPurchaseCard packs={packs} onSelect={onSelectPack} />
 
       {couponList.length > 0 && (
         <div className="ds-card" style={{ marginBottom: '0.75rem' }}>

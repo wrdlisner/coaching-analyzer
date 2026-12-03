@@ -1,6 +1,12 @@
 'use client'
 
-export default function CreditGuideModal({ onClose }: { onClose: () => void }) {
+import { PackOption } from './constants'
+
+// packs: 販売中のパック(APIから取得)。取得できていないときは金額を出さない
+export default function CreditGuideModal({ packs, onClose }: { packs: PackOption[] | null; onClose: () => void }) {
+  const packLine = packs && packs.length > 0
+    ? `${packs.map(p => `${p.credits}回分（${p.price}）`).join('、')}のパックから選べます。`
+    : '1回分・3回分・10回分のパックから選べます。'
   const items = [
     { icon: '🎁', title: '新規登録ボーナス', desc: '登録時に +1クレジット 付与されます。' },
     {
@@ -9,7 +15,7 @@ export default function CreditGuideModal({ onClose }: { onClose: () => void }) {
       extra: ['・通常：¥100クーポン', '・累計3回目：¥200クーポン', '・累計5回目：¥300クーポン', '（未使用5枚まで保有可能・有効期限30日）'],
     },
     { icon: '👥', title: '友達紹介ボーナス', desc: '紹介した友達が初回分析を完了すると +1クレジット 付与されます。紹介URLはプロフィールタブの「アカウント設定」からコピーできます。' },
-    { icon: '💳', title: 'クレジット購入', desc: '1回分（¥500）、3回分（¥1,200）、10回分（¥3,500）のパックから選べます。プロフィールタブの「アカウント設定」から購入できます（クーポンコードをお持ちの場合は購入時に入力してください）。' },
+    { icon: '💳', title: 'クレジット購入', desc: `${packLine}プロフィールタブの「アカウント設定」から購入できます（クーポンコードをお持ちの場合は購入時に入力してください）。` },
   ]
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 16 }} onClick={onClose}>

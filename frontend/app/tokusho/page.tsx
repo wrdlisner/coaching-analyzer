@@ -1,7 +1,21 @@
 import Link from 'next/link'
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '@/lib/contact'
+import { fetchPackOffer, PackOffer, yen } from '@/lib/offers'
 
-export default function TokushoPage() {
+// 販売価格はバックエンドの設定値から表示する(実売価格と食い違わないよう、開くたびに取り直す)
+export const dynamic = 'force-dynamic'
+
+const PRICE_HEADING = '各商品ページに表示された価格（消費税込み）'
+
+function priceText(packs: PackOffer[] | null): string {
+  // 価格を取得できなかったときは、金額の列挙を出さない(古い金額を出さないため)
+  if (!packs || packs.length === 0) return PRICE_HEADING
+  return [PRICE_HEADING, ...packs.map(p => `・${p.credits}回分クレジット：${yen(p.price_jpy)}`)].join('\n')
+}
+
+export default async function TokushoPage() {
+  const packs = await fetchPackOffer().then(res => res.packs).catch(() => null)
+
   return (
     <div className="min-h-screen bg-gray-50">
       <header className="bg-white border-b border-gray-200">
@@ -30,7 +44,7 @@ export default function TokushoPage() {
                 { label: 'サービス名', value: 'Coachmark' },
                 {
                   label: '販売価格',
-                  value: '各商品ページに表示された価格（消費税込み）\n・1回分クレジット：¥500\n・3回分クレジット：¥1,200\n・10回分クレジット：¥3,500',
+                  value: priceText(packs),
                 },
                 {
                   label: '支払方法',

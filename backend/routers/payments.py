@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
+import pricing
 import auth as auth_utils
 from database import get_db
 
@@ -26,16 +27,33 @@ STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET")
 _raw_frontend_url = os.environ.get("FRONTEND_URL", "https://frontend-production-9f67.up.railway.app")
 FRONTEND_URL = _raw_frontend_url.split(",")[0].strip().rstrip("/")
 
-PACK_CONFIG = {
-    "1": {"price": 500, "credits": 1},
-    "3": {"price": 1200, "credits": 3},
-    "10": {"price": 3500, "credits": 10},
-}
+# パックの価格は pricing.pack_config() から読む(改定前後の切り替えは環境変数。pricing.py 参照)
 
 
 class CheckoutRequest(BaseModel):
     pack: str
     coupon_code: Optional[str] = None
+
+
+@router.get("/pack-offer")
+def get_pack_offer():
+    """いま販売しているクレジットパック(画面の金額表示はここから取る。ログイン不要)"""
+    config = pricing.pack_config()
+    single = config["1"]["price"]
+    return {
+        # 改定後の価格が適用されているか(特商法ページ・更新履歴の出し分けに使う)
+        "revised": pricing.pack_pricing_revised(),
+        "packs": [
+            {
+                "pack": pack,
+                "credits": item["credits"],
+                "price_jpy": item["price"],
+                # 1回分を同じ回数だけ買った場合との差額
+                "save_jpy": max(0, single * item["credits"] - item["price"]),
+            }
+            for pack, item in config.items()
+        ],
+    }
 
 
 @router.post("/checkout")
@@ -44,7 +62,8 @@ def create_checkout(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(auth_utils.get_current_user),
 ):
-    if body.pack not in PACK_CONFIG:
+    pack_config = pricing.pack_config()
+    if body.pack not in pack_config:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="pack は '1', '3', '10' のいずれかを指定してください",
@@ -56,7 +75,7 @@ def create_checkout(
             detail="Stripe設定が不完全です",
         )
 
-    config = PACK_CONFIG[body.pack]
+    config = pack_config[body.pack]
     discount = 0
     coupon_obj = None
 
@@ -214,10 +233,13 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             return {"status": "ignored"}
 
         user.credits += credits_int
+        # 実支払額(クーポン適用後)。売上の集計はこの値を使う(価格を変えても過去分が狂わないように)
+        amount_total = session_obj.get("amount_total")
         credit_record = models.Credit(
             user_id=user.id,
             amount=credits_int,
             reason="purchase",
+            amount_jpy=amount_total if isinstance(amount_total, int) else None,
         )
         db.add(credit_record)
 
