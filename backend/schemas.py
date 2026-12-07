@@ -385,6 +385,8 @@ class ReactivationUser(BaseModel):
     credits: int
     kind: Optional[str] = None     # reactivation_untried / reactivation_failed
     label: Optional[str] = None    # E1 / E2
+    # お詫びの1クレジット(E2 のときだけ): 付与する(保有0。送信時に付与) / 付与済み / 対象外(保有1以上)
+    apology_credit: Optional[str] = None
     reason: Optional[str] = None   # 対象から外した理由(excluded のときだけ)
 
 

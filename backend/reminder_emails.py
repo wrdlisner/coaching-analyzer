@@ -161,7 +161,8 @@ def _blocks_e1(name: str, credits: int, bonus_credits: int, urls: dict) -> list:
     return blocks
 
 
-def _blocks_e2(name: str, credits: int, bonus_credits: int, urls: dict) -> list:
+def _blocks_e2(name: str, credits: int, bonus_credits: int, urls: dict, apology_credit: bool = False) -> list:
+    """apology_credit: お詫びの1クレジットを付与した人(送信前の保有が0だった人)。残数の段落を差し替える"""
     emails_on = email_utils.analysis_emails_enabled()
     fixes = ["アップロードと分析の進み具合が、画面で分かるようになりました"]
     if emails_on:
@@ -175,12 +176,14 @@ def _blocks_e2(name: str, credits: int, bonus_credits: int, urls: dict) -> list:
         "記録を確認したところ、以前アップロードいただいた分析が\n"
         "完了していませんでした。\n"
         "結果をお届けできず、その場でのご案内も無かったこと、お詫びします。",
-        "原因を調べ、次の点を直しました。",
+        "同じことが起きても気づけるように、次の点を直しました。",
         _numbered(fixes),
         "もう一度試していただけるなら、こちらからお願いします。",
         _link("分析を始める", urls["analyze"]),
     ]
-    if credits >= 1:
+    if apology_credit:
+        blocks.append("お詫びとして、1回分のクレジットを追加しました。")
+    elif credits >= 1:
         blocks.append(f"クレジットは {credits} 回分残っています。")
     if urls.get("guide"):
         blocks.append(
@@ -264,8 +267,11 @@ def _render_html(blocks: list, unsubscribe_url: str, tokusho_url: str) -> str:
 """
 
 
-def build(kind: str, name: str, credits: int, bonus_credits: int, unsubscribe_url: str) -> dict:
-    """件名・テキスト・HTMLを組み立てる(送信はしない)"""
+def build(
+    kind: str, name: str, credits: int, bonus_credits: int, unsubscribe_url: str,
+    apology_credit: bool = False,
+) -> dict:
+    """件名・テキスト・HTMLを組み立てる(送信はしない)。apology_credit は E2 だけが使う"""
     base = email_utils.frontend_url()
     urls = {
         "analyze": f"{base}/analyze",
@@ -274,7 +280,8 @@ def build(kind: str, name: str, credits: int, bonus_credits: int, unsubscribe_ur
         "guide": f"{base}/guide/recording" if email_utils.recording_guide_enabled() else None,
         "sample": f"{base}/sample-report" if email_utils.sample_report_enabled() else None,
     }
-    blocks = _BUILDERS[kind](name, credits, bonus_credits, urls)
+    extra = {"apology_credit": True} if kind == KIND_E2 and apology_credit else {}
+    blocks = _BUILDERS[kind](name, credits, bonus_credits, urls, **extra)
     return {
         "subject": SUBJECTS[kind],
         "text": _render_text(blocks, unsubscribe_url, urls["tokusho"]),
@@ -290,13 +297,15 @@ def send(
     bonus_credits: int,
     unsubscribe_url: str,
     one_click_url: Optional[str] = None,
+    apology_credit: bool = False,
 ) -> bool:
     """ご案内メールを1通送る。成功時 True。
 
     one_click_url: メールソフトの「配信停止」ボタンが直接POSTする先(APIのURL)。
     渡されなければ、配信停止ページのURLだけをヘッダーに入れる。
+    apology_credit: E2 で、お詫びの1クレジットを付与した人のとき True。
     """
-    mail = build(kind, name, credits, bonus_credits, unsubscribe_url)
+    mail = build(kind, name, credits, bonus_credits, unsubscribe_url, apology_credit=apology_credit)
     if one_click_url:
         headers = {
             "List-Unsubscribe": f"<{one_click_url}>",

@@ -14,6 +14,11 @@
     (ジョブ記録の導入前に分析した人。first_analysis_at を埋めるまでの安全策)
   - 同じ人に同じ種別は1回だけ(email_log の一意制約)
 
+お詫びのクレジット(E2 だけ):
+  - E2 の宛先で保有クレジットが0の人には、送る直前に1クレジットを付与し、本文でそのことを伝える
+  - credits には reason='apology' で記録する(登録特典の bonus、購入の purchase と分ける)
+  - 1人1回だけ。付与のあとで送信に失敗しても、再実行では付与せず、同じ文面で送り直す
+
 送信のスイッチ(既定はどちらも送らない。email_utils.py 参照):
   自動(R1・R2): ONBOARDING_REMINDERS_ENABLED=true かつ REMINDER_SIGNUP_SINCE が設定済み
   手動(E1・E2): REACTIVATION_EMAILS_ENABLED=true(宛先の一覧を見るだけなら不要)
@@ -53,6 +58,13 @@ R2_AFTER = timedelta(hours=72)
 R2_AFTER_R1 = timedelta(hours=48)
 # 続けて送るときの間隔(メール送信サービスの毎秒の上限に当たらないようにする)
 SEND_INTERVAL_SECONDS = 0.6
+# E2 のお詫びのクレジット(credits.reason と付与数。文面の「1回分」と合わせる)
+APOLOGY_REASON = "apology"
+APOLOGY_CREDITS = 1
+# 一覧(dry_run)に出す、お詫びのクレジットの扱い
+APOLOGY_WILL_GRANT = "付与する"       # 保有0。送信時に付与する
+APOLOGY_GRANTED = "付与済み"          # 前の実行で付与したが、メールは送れていない(付与せず送り直す)
+APOLOGY_NOT_NEEDED = "対象外"         # 保有1以上。付与しない
 
 
 def utcnow() -> datetime:
@@ -225,6 +237,66 @@ def reactivation_candidates(db, registered_before: datetime) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# お詫びのクレジット(E2)
+# ---------------------------------------------------------------------------
+
+def _apology_status(kind: str, credits: int, already_granted: bool) -> Optional[str]:
+    """お詫びのクレジットの扱い。E2 以外は None(一覧と送信で同じ判定を使う)"""
+    if kind != KIND_E2:
+        return None
+    if already_granted:
+        return APOLOGY_GRANTED
+    if credits == 0:
+        return APOLOGY_WILL_GRANT
+    return APOLOGY_NOT_NEEDED
+
+
+def _apology_granted_user_ids(db) -> set:
+    return {
+        row[0] for row in
+        db.query(models.Credit.user_id).filter(models.Credit.reason == APOLOGY_REASON)
+    }
+
+
+def _ensure_apology_credit(db, user) -> bool:
+    """E2 を送る直前に呼ぶ。本文に「お詫びとして追加しました」と書く人なら True。
+
+    保有0で未付与の人には、ここで1クレジットを付与して確定する。
+    付与済みの人(前の実行で付与したが送れなかった人)には、付与せず True を返す。
+    """
+    already = (
+        db.query(models.Credit.id)
+        .filter(models.Credit.user_id == user.id, models.Credit.reason == APOLOGY_REASON)
+        .first() is not None
+    )
+    status = _apology_status(KIND_E2, user.credits, already)
+    if status == APOLOGY_GRANTED:
+        return True
+    if status != APOLOGY_WILL_GRANT:
+        return False
+
+    try:
+        # 読んだあとに保有が増えていたら(購入など)付与しない
+        updated = (
+            db.query(models.User)
+            .filter(models.User.id == user.id, models.User.credits == 0)
+            .update({models.User.credits: models.User.credits + APOLOGY_CREDITS}, synchronize_session=False)
+        )
+        if not updated:
+            db.rollback()
+            db.refresh(user)
+            return False
+        db.add(models.Credit(user_id=user.id, amount=APOLOGY_CREDITS, reason=APOLOGY_REASON))
+        db.commit()
+        logger.info(f"お詫びのクレジットを付与: user={user.id}")
+    except IntegrityError:
+        # 別の実行が先に付与した(一意索引 uq_credits_apology_user)。こちらの加算は取り消される
+        db.rollback()
+    db.refresh(user)
+    return True
+
+
+# ---------------------------------------------------------------------------
 # 送信
 # ---------------------------------------------------------------------------
 
@@ -244,10 +316,13 @@ def _send_one(db, user_id, kind: str, now: Optional[datetime] = None) -> bool:
         user = db.query(models.User).filter(models.User.id == user_id).first()
         # 記録を入れるまでの間に状況が変わっていたら送らない
         if user is not None and user.first_analysis_at is None and user.email_optout_at is None:
+            # 付与に失敗したら例外で抜け、送らない(「追加しました」と書いたメールだけが届くのを防ぐ)
+            apology = _ensure_apology_credit(db, user) if kind == KIND_E2 else False
             sent = reminder_emails.send(
                 kind, user.email, user.name, user.credits, SIGNUP_BONUS_CREDITS,
                 unsubscribe_url=unsubscribe_page_url(user.id),
                 one_click_url=unsubscribe_api_url(user.id),
+                apology_credit=apology,
             )
     except Exception:
         logger.error(f"ご案内メールの送信に失敗: user={user_id} kind={kind}", exc_info=True)
@@ -308,6 +383,7 @@ def run_reactivation(db, dry_run: bool, limit: int, registered_before: Optional[
     """E1・E2 の宛先を出す。dry_run が False のときだけ送る(スイッチの確認は呼び出し側で行う)"""
     cutoff = registered_before or signup_since() or utcnow()
     found = reactivation_candidates(db, cutoff)
+    apology_ids = _apology_granted_user_ids(db)
 
     def row(user, kind=None, reason=None):
         data = {
@@ -320,6 +396,7 @@ def run_reactivation(db, dry_run: bool, limit: int, registered_before: Optional[
         if kind:
             data["kind"] = kind
             data["label"] = reminder_emails.KIND_LABELS[kind]
+            data["apology_credit"] = _apology_status(kind, user.credits, user.id in apology_ids)
         if reason:
             data["reason"] = reason
         return data

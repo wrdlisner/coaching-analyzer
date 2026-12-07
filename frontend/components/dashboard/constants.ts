@@ -9,6 +9,7 @@ export const REASON_LABELS: Record<string, string> = {
   referral: '友達紹介ボーナス',
   purchase: 'クレジット購入',
   refund: '返金（分析エラー）',
+  apology: 'お詫び',
 }
 
 export const ICF_LEVEL_LABELS: Record<string, string> = {
@@ -17,7 +18,7 @@ export const ICF_LEVEL_LABELS: Record<string, string> = {
 
 export function reasonBadgeClass(reason: string): string {
   if (reason === 'purchase') return 'reason-badge reason-buy'
-  if (reason === 'bonus' || reason === 'referral' || reason === 'refund') return 'reason-badge reason-bonus'
+  if (reason === 'bonus' || reason === 'referral' || reason === 'refund' || reason === 'apology') return 'reason-badge reason-bonus'
   if (reason === 'analysis') return 'reason-badge reason-use'
   return 'reason-badge reason-other'
 }

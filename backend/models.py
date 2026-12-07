@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column, String, Integer, BigInteger, Float, Text, LargeBinary,
-    DateTime, ForeignKey, Enum as SAEnum, Boolean, UniqueConstraint
+    DateTime, ForeignKey, Enum as SAEnum, Boolean, UniqueConstraint, Index, text
 )
 from sqlalchemy.dialects.postgresql import UUID, JSON, ARRAY
 from sqlalchemy.orm import relationship
@@ -111,13 +111,29 @@ class Session(Base):
 
 
 class Credit(Base):
+    """クレジットの増減の記録。
+
+    reason: analysis(分析で消費) / feedback / bonus(登録特典・管理者の手動付与) / referral(紹介) /
+            purchase(購入) / refund(分析エラーの返却) / apology(お詫びの付与。E2 の再案内で1人1回)
+    enum に値を足すときは、main.py の _run_migrations() に ALTER TYPE を必ず足す。
+    """
     __tablename__ = "credits"
+    __table_args__ = (
+        # お詫びの付与は1人1回(再案内の送信をやり直しても二重に付かないようにする)
+        Index(
+            "uq_credits_apology_user", "user_id", unique=True,
+            postgresql_where=text("reason = 'apology'"),
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     amount = Column(Integer, nullable=False)
     reason = Column(
-        SAEnum("analysis", "feedback", "bonus", "referral", "purchase", "refund", name="credit_reason_enum"),
+        SAEnum(
+            "analysis", "feedback", "bonus", "referral", "purchase", "refund", "apology",
+            name="credit_reason_enum",
+        ),
         nullable=False
     )
     # 購入時の実支払額(Stripe の amount_total。クーポン適用後)。購入以外の行と、

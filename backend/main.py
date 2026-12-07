@@ -219,6 +219,10 @@ def _run_migrations():
         "ALTER TABLE analysis_jobs ADD COLUMN paid_with VARCHAR(16)",
         "ALTER TABLE analysis_jobs ADD COLUMN pass_id UUID REFERENCES passes(id)",
         "ALTER TABLE analysis_jobs ADD COLUMN cost_units INTEGER",
+        # E2 の再案内: お詫びのクレジット付与(登録特典の bonus・購入の purchase と分けて記録する)。
+        # enum の値の追加は、索引を作る前に確定させる(同じトランザクションでは新しい値を使えない)
+        "ALTER TYPE credit_reason_enum ADD VALUE IF NOT EXISTS 'apology'",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_credits_apology_user ON credits (user_id) WHERE reason = 'apology'",
     ]
     with engine.connect() as conn:
         for sql in migrations:
