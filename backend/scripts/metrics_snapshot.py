@@ -73,7 +73,9 @@ def build(conn):
     referred = one(conn, "SELECT count(*) FROM users WHERE referred_by IS NOT NULL")
 
     # --- 有効化(1回でも分析した人) ---
-    activated = one(conn, "SELECT count(DISTINCT user_id) FROM sessions")
+    # sessions は180日で削除されるため、行の有無ではなく users.first_analysis_at で数える
+    activated = one(conn, "SELECT count(*) FROM users WHERE first_analysis_at IS NOT NULL")
+    # sessions を数える指標(分析数・継続率)は、残っている直近180日ぶんだけが対象
     sessions_total = one(conn, "SELECT count(*) FROM sessions")
     sessions_w0 = one(conn, "SELECT count(*) FROM sessions WHERE created_at >= :t", t=w0)
     sessions_w1 = one(conn, "SELECT count(*) FROM sessions WHERE created_at >= :a AND created_at < :b", a=w1, b=w0)
@@ -154,10 +156,8 @@ def build(conn):
 
     # --- 購入候補: 分析経験ありでクレジット0 ---
     zero_credit_experienced = one(conn, """
-        SELECT count(*) FROM users u
-        WHERE u.credits = 0 AND EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id)""")
-    never_analyzed = one(conn, """
-        SELECT count(*) FROM users u WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id)""")
+        SELECT count(*) FROM users WHERE credits = 0 AND first_analysis_at IS NOT NULL""")
+    never_analyzed = one(conn, "SELECT count(*) FROM users WHERE first_analysis_at IS NULL")
 
     # --- フィードバック ---
     fb = conn.execute(text("""
@@ -181,7 +181,7 @@ def build(conn):
     lines.append(f"| 紹介経由の登録 | {referred} |")
     lines.append(f"| 分析経験あり(有効化) | {activated} / {users_total} |")
     lines.append(f"| 未分析のまま | {never_analyzed} |")
-    lines.append(f"| 分析数 累計 / 7日 | {sessions_total} / {delta(sessions_w0, sessions_w1)} |")
+    lines.append(f"| 分析数 累計(直近180日ぶん) / 7日 | {sessions_total} / {delta(sessions_w0, sessions_w1)} |")
     lines.append(f"| 7日間アクティブ(分析した人) | {active_users_w0} |")
     lines.append(f"| 有料ユーザー累計(購入経験) | {paying_total} |")
     lines.append(f"| 購入件数(7日) / 初購入(7日) | {purchases_w0} / {new_paying_w0} |")
@@ -203,7 +203,7 @@ def build(conn):
         lines.append("| パス1本あたりの分析回数分 平均 / 最大 | — |")
     lines.append(f"| パス購入者のうち、先にクレジットを買っていた人 | {pass_from_credit} / {pass_buyers} |")
     lines.append(f"| 期限切れパスの持ち主のうち、再購入した人 | {pass_repurchased} / {pass_expired_owners} |")
-    lines.append(f"| 分析継続率 {last_month}→{this_month} | {ret if ret is not None else '—'}% (前月 {ret_prev if ret_prev is not None else '—'}%) |")
+    lines.append(f"| 分析継続率 {last_month}→{this_month}(直近180日ぶん) | {ret if ret is not None else '—'}% (前月 {ret_prev if ret_prev is not None else '—'}%) |")
     lines.append(f"| 購入候補(分析経験あり・残クレジット0) | {zero_credit_experienced} |")
     lines.append(f"| フィードバック(30日) 件数/満足/精度 | {fb[0]} / {fb[1]} / {fb[2]} |")
     lines.append("")
