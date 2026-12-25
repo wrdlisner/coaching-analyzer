@@ -46,9 +46,16 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 # ---------------------------------------------------------------------------
 
 def _build_prev_summary(prev: models.Session) -> str:
-    """前回セッションのscores JSONから、差分コメント生成用のコンパクトな要約を組み立てる"""
+    """前回セッションのscores JSONから、差分コメント生成用のコンパクトな要約を組み立てる。
+
+    「前回」は同じ利用者(コーチ)の直前の分析1件。クライアントは記録していないので、
+    今回と同じクライアントとのセッションとは限らない。そのことを要約の冒頭で伝える。
+    前回の差分コメント(前々回との比較)は入れない。入れると、渡していない回のことまで
+    「3回続けて」のように語られてしまうため。
+    """
     scores = prev.scores or {}
     lines = [
+        "※ 直前の分析1件ぶんの要約です。今回と同じクライアントとのセッションとは限りません。",
         f"前回分析日: {prev.created_at.strftime('%Y-%m-%d')}",
         f"平均スコア: {prev.avg_score:.1f} / 5.0",
     ]
@@ -63,9 +70,6 @@ def _build_prev_summary(prev: models.Session) -> str:
     if improvements:
         lines.append("前回の改善指摘:")
         lines.extend(f"- {imp}" for imp in improvements[:4])
-    prev_diff = (scores.get("diff_comment") or {}).get("text")
-    if prev_diff:
-        lines.append(f"前回の差分コメント: {prev_diff}")
     return "\n".join(lines)
 
 
