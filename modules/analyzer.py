@@ -17,7 +17,11 @@ from config import ANTHROPIC_API_KEY, CLAUDE_MODEL, ICF_COMPETENCIES
 # 「標準 · v2.0」等のバッジ表記に使われる）。
 # メタデータ導入前の旧セッション（DB上NULL）は表示層で v2.0 / standard 扱い。
 # ---------------------------------------------------------------------------
-ENGINE_VERSION = "2.1"  # 2.1: ACC評価モード・差分コメントを追加
+# 2.1: ACC評価モード・差分コメントを追加
+# 2.2: 定型の質問の有無ではなく、対話の中で働きが実現したかで判定するよう指示を追加。
+#      前回要約は差分コメントだけに使い、渡していない回数・期間の傾向を断定しないよう指示を追加。
+#      (2.1 以前のスコアとは判定の基準が違うため、単純には比べられない)
+ENGINE_VERSION = "2.2"
 
 # 評価モード（ユーザーの目標資格に応じて評価軸を切り替える）
 EVAL_MODE_STANDARD = "standard"
@@ -168,33 +172,63 @@ def fulfillment_to_score(rate: float) -> int:
 # ---------------------------------------------------------------------------
 # ICF資格合格可能性判定
 # ---------------------------------------------------------------------------
-def get_qualification_statuses(avg_score: float, pcc_fulfillment_rate: float, mcc_avg_score: float | None) -> list[dict]:
+MCC_THRESHOLD = 4.5
+MCC_MIN_FULFILLMENT = 0.80
+
+
+def _format_score(value: float) -> str:
+    """スコアを小数1桁で表す。1桁に丸めると基準との大小が変わって見える値は2桁で出す。"""
+    return f"{value:.1f}" if abs(round(value, 1) - value) < 1e-9 else f"{value:.2f}"
+
+
+def get_qualification_statuses(
+    avg_score: float,
+    pcc_fulfillment_rate: float,
+    mcc_avg_score: float | None,
+    mcc_reason: str | None = None,
+) -> list[dict]:
+    """ACC / PCC / MCC の参考水準の判定を返す。
+
+    ACC・PCC は平均スコアを基準と比べる。MCC は平均スコアではなく、MCC質的評価の平均
+    (analysis["mcc_evaluation"]["avg_score"])を基準と比べる。
+    MCC質的評価が無いとき(充足率80%未満、ACC評価モードなど)は「要練習」ではなく
+    「判定対象外」(status="not_applicable")にして、理由を basis に入れる。
+
+    basis は「何と何を比べたか」の表示用の文字列。
+    """
     thresholds = {"ACC": 3.0, "PCC": 3.8}
     result = []
 
-    for name, threshold in thresholds.items():
-        diff = threshold - avg_score
+    def judge(diff: float) -> tuple[str, str, str]:
         if diff <= 0:
-            status, label, icon = "pass", "参考水準を満たしています", "◎"
-        elif diff <= 0.5:
-            status, label, icon = "close", "あと少し", "△"
-        else:
-            status, label, icon = "needs_work", "要練習", "×"
-        result.append({"name": name, "threshold": threshold, "status": status, "label": label, "icon": icon, "avg_score": avg_score})
+            return "pass", "参考水準を満たしています", "◎"
+        if diff <= 0.5:
+            return "close", "あと少し", "△"
+        return "needs_work", "要練習", "×"
+
+    for name, threshold in thresholds.items():
+        status, label, icon = judge(threshold - avg_score)
+        result.append({
+            "name": name, "threshold": threshold, "status": status, "label": label, "icon": icon,
+            "avg_score": avg_score, "basis": f"参考基準スコア {threshold}",
+        })
 
     # MCC: PCCマーカー充足率 >= 80% かつ MCC質的評価平均 >= 4.5
-    mcc_display_score = mcc_avg_score if mcc_avg_score is not None else avg_score
-    if pcc_fulfillment_rate >= 0.80 and mcc_avg_score is not None:
-        diff = 4.5 - mcc_avg_score
-        if diff <= 0:
-            status, label, icon = "pass", "参考水準を満たしています", "◎"
-        elif diff <= 0.5:
-            status, label, icon = "close", "あと少し", "△"
-        else:
-            status, label, icon = "needs_work", "要練習", "×"
+    if pcc_fulfillment_rate >= MCC_MIN_FULFILLMENT and mcc_avg_score is not None:
+        status, label, icon = judge(MCC_THRESHOLD - mcc_avg_score)
+        basis = f"MCC質的評価 {_format_score(mcc_avg_score)} / 基準 {MCC_THRESHOLD}"
     else:
-        status, label, icon = "needs_work", "要練習", "×"
-    result.append({"name": "MCC", "threshold": 4.5, "status": status, "label": label, "icon": icon, "avg_score": mcc_display_score})
+        status, label, icon = "not_applicable", "判定対象外", "－"
+        if mcc_reason:
+            basis = mcc_reason
+        elif pcc_fulfillment_rate < MCC_MIN_FULFILLMENT:
+            basis = f"PCCマーカー充足率 {pcc_fulfillment_rate:.0%}。MCC質的評価は80%以上で行います"
+        else:
+            basis = "MCC質的評価の結果がありません"
+    result.append({
+        "name": "MCC", "threshold": MCC_THRESHOLD, "status": status, "label": label, "icon": icon,
+        "avg_score": mcc_avg_score, "basis": basis,
+    })
 
     return result
 
@@ -216,7 +250,7 @@ def _build_comp3_markers_example(markers_map: dict[int, list[dict]]) -> str:
     lines = []
     for i, m in enumerate(markers_map[3]):
         observed = "true " if i % 2 == 0 else "false"
-        evidence = "観察された発言の引用" if i % 2 == 0 else "観察されなかった理由を簡潔に"
+        evidence = "観察された発言の引用" if i % 2 == 0 else "最も近いやり取りと、何が足りなかったかを簡潔に"
         comma = "," if i < len(markers_map[3]) - 1 else ""
         lines.append(f'        {{{{"id": "{m["id"]}", "observed": {observed.strip()}, "evidence": "{evidence}"}}}}{comma}')
     return "\n".join(lines)
@@ -300,7 +334,9 @@ SYSTEM_PROMPT = """\
 3. 評価は具体的な発言の引用に基づくこと
 4. 批判的かつ建設的なフィードバックを行うこと
 5. コンピテンシー1・2は総合評価（スコア1〜5）、コンピテンシー3〜8はPCCマーカー単位で評価すること
-6. 発言を引用する際、人名・会社名・地名などの固有名詞は必ず伏字にすること（例：「田中さん」→「クライアントさん」、「株式会社○○」→「クライアントの会社」、地名は「ある地域」など）
+6. 人名・会社名・地名などの固有名詞は必ず伏字にすること（例：「田中さん」→「クライアントさん」、「株式会社○○」→「クライアントの会社」、地名は「ある地域」など）
+   - 発言の引用だけでなく、出力するすべての項目が対象（comment・quotes・evidence・improvements の proposal / mentor_advice / next_action・strengths_improvements・overall_summary など、追加で求められた項目も含む）
+   - mentor_advice の言い換え例のように、発言を作り直して示す箇所でも、元の発言にあった固有名詞を残さないこと
 7. 改善提案は非審判的なスタイルで、ICFメンターコーチングコンピテンシー（2024年版）C5（Facilitates Client's Skill Development）の観点から具体的に記述すること
 """
 
@@ -378,7 +414,56 @@ def build_prompt(
 diff_comment には「## 前回分析の要約」との比較を記述してください。\
 前回の改善指摘テーマに必ず言及し、今回改善が見られた場合は具体的な行動を挙げて認め、\
 まだ課題が残る場合は非審判的に伝えてください\
-（例：「前回指摘の『合意の確認』、今回はセッション冒頭で丁寧に行えています」）。
+（例：「前回指摘の『合意の確認』、今回はセッション冒頭で丁寧に行えています」）。\
+比べるのは前回の1件と今回だけです。今回のトランスクリプトで確かめられたことだけを書いてください。
+
+【前回要約の扱い】
+- まず今回のトランスクリプトだけを根拠に、diff_comment 以外のすべての項目（observed・スコア・comment・改善提案・\
+overall_summary・strengths_improvements・deep_dive など）を判定・記述すること。「## 前回分析の要約」は diff_comment を書くときにだけ使うこと
+- 前回の改善指摘を、今回の評価の前提にしないこと。前回指摘されたテーマでも、今回のトランスクリプトに根拠がなければ課題として挙げないこと
+- 比較できるのは渡された前回要約1件のみ。「3セッションを通じて」「毎回」「以前から一貫して」のように、\
+それ以上の回数や期間にわたる傾向を断定しないこと
+- 前回のセッションは、今回と同じクライアントとのものとは限らない。比べるのはコーチの関わり方だけとし、\
+クライアントの変化や、前回からの進展としては書かないこと
+"""
+    else:
+        diff_instruction = """
+【この分析で分かる範囲】
+- 渡されているのは今回の1セッションのトランスクリプトだけです。過去のセッションとの比較や、\
+「毎回」「以前から一貫して」のような複数回にわたる傾向を断定しないこと
+"""
+    scope_note = (
+        "- トランスクリプトの中でコーチやクライアントが過去のセッションに触れている場合、"
+        "その発言を根拠として引用するのは構いません\n"
+    )
+    diff_instruction += scope_note
+
+    # 定型の質問の有無ではなく、その働きが対話の中で実現したかで判定させる
+    if is_acc:
+        outcome_marker_rule = (
+            "特にA3.2（成果の合意）は、コーチが確認の質問をしていなくても、"
+            "クライアントが自分から述べた「得たいもの」をコーチが受けて扱っていれば合意とみなすこと"
+        )
+    else:
+        outcome_marker_rule = (
+            "特に3.2（判断のものさし）は、コーチが「どうなったら達成と分かりますか」のような質問をしたかどうかでは判定しないこと。"
+            "成果が得られたと分かる状態（「〜できたら」「〜になっていれば」など）が、コーチの問いによってでも"
+            "クライアント自身の発言によってでも言葉になり、コーチがそれを受け止めて（復唱・言い換え・「そこを目指しましょう」など）"
+            "セッションの拠り所として扱っていれば true とすること。受けて扱ったかどうかは、直後の応答だけでなく、"
+            "その後の進め方と、終盤でその言葉に戻って確かめているか（回収）まで追って判断すること"
+        )
+    function_instruction = f"""
+【機能で評価する】
+- 評価項目は、コーチが定型の質問をしたかではなく、その働きが対話の中で実現したかで判定すること
+- クライアントが自分から成果・判断のものさし・障害・対処を述べ、コーチがそれを受けて扱った場合も「観察された」とすること
+- ただし、クライアントが述べたことをコーチが拾わずに流した場合は「観察された」としないこと。\
+働きが実現していない項目を、好意的に解釈して true にしないこと
+- observed を false にする前に、セッション全体（冒頭・中盤・終盤）を見直し、該当するやり取りがないか確認すること
+- false の理由が「コーチが○○と質問していない」「明示的に確認していない」だけになるときは、その働きが別の形\
+（クライアントが自分から述べたことをコーチが受けて扱う、など）で実現していないかをもう一度確かめ、実現していれば true とすること
+- {outcome_marker_rule}
+- false とする場合は、最も近いやり取りを挙げ、何が足りなかったかを evidence に書くこと
+- 改善提案で「必ず○○と質問する」のような定型の質問を機械的に勧めないこと
 """
 
     # 評価軸に応じた表記
@@ -438,7 +523,7 @@ ACC評価モードのため、MCC質的評価は行いません。mcc_evaluation
 
 コンピテンシー1・2は総合スコア（1〜5）で評価し、コンピテンシー3〜8は\
 各{axis_word}を「observed: true/false」で評価してください。
-{diff_instruction}
+{function_instruction}{diff_instruction}
 improvements（改善提案）は各コンピテンシー{improvements_count}、以下の3層構造のオブジェクト配列で記述してください：
 - proposal: 何をどう改善すべきか（ICFコアコンピテンシー2025年版の観点から）
 - mentor_advice: ICFメンターコーチングコンピテンシーC5に基づき、実際のセッションの発言を引用しながら「ここでこう言い換えるとより良かった」という具体的な言い回し例（非審判的スタイル）。発言例を引用する際は必ず日本語のかぎ括弧「」で囲み、半角ダブルクォート（"）は使わないこと。
@@ -638,6 +723,93 @@ def _redacted_context(doc: str, pos: int, before: int = 200, after: int = 80) ->
 
 
 # ---------------------------------------------------------------------------
+# 氏名の伏字（後処理）
+# プロンプトのルール6でも伏字を求めているが、改善提案の引用などに氏名が残ることがある。
+# レポートはメンターコーチ等に共有されうるので、プロンプトだけに頼らず出力を置き換える。
+# ---------------------------------------------------------------------------
+CLIENT_NAME_LABEL = "クライアントさん"
+OTHER_NAME_LABEL = "○○さん"
+
+# 「○○さん」の○○に当たる語。漢字1〜4字・カタカナ2字以上・英字2字以上。
+# ひらがなだけの語は「たくさん」「みなさん」などと区別できないため対象にしない。
+_NAME_BEFORE_SAN = re.compile(r"([一-龥々]{1,4}|[ァ-ヴー]{2,10}|[A-Za-zＡ-Ｚａ-ｚ]{2,20})さん")
+
+# 氏名ではない「○○さん」（置き換えない）
+_GENERIC_BEFORE_SAN = frozenset("""
+皆 客 奥 父 母 兄 姉 弟 妹 子 娘 孫 親 嫁 婿 爺 婆 嬢 坊 尼 神 仏 隣 他 誰 何 奴 上 日 月 陰
+息子 旦那 主人 家内 両親 親御 家族 親戚 友達 友人 恋人 彼氏 彼女 相手 先方 本人 当人 自分 仲間 近所 大家
+上司 部下 同僚 先輩 後輩 新人 若手 担当 役員 幹部 取引先 他社 御社 業者 職人 学生 生徒 医者 患者 親方
+営業 総務 経理 人事 事務 現場 本部 本社 支店 本屋 花屋 魚屋 肉屋 酒屋 床屋 薬屋 問屋 八百屋 運転手
+姑 舅 夫 甥 姪 叔父 伯父 叔母 伯母 祖父 祖母 義父 義母 義兄 義姉 主婦 夫婦 看護婦 同期
+受講生 研修生 実習生 同級生 新入生
+苦労 馳走 世話 天道
+クライアント コーチ メンター メンバー スタッフ パート バイト アルバイト リーダー マネージャー マネジャー
+オーナー ユーザー パートナー ドクター ナース ヘルパー ママ パパ ベテラン チーム グループ
+""".split())
+
+# 役職・職種を表す末尾の字（部長さん・担当者さん・店員さん・看護師さん・保育士さん）
+_GENERIC_SUFFIXES = "長者員師士"
+
+_KANJI = re.compile(r"[一-龥々]+")
+
+
+def _is_generic_before_san(word: str) -> bool:
+    if word in _GENERIC_BEFORE_SAN:
+        return True
+    return len(word) >= 2 and bool(_KANJI.fullmatch(word)) and word[-1] in _GENERIC_SUFFIXES
+
+
+def find_name_replacements(utterances: list[dict]) -> dict[str, str]:
+    """逐語録から、伏字にする氏名と置き換え先の対応を作る。
+
+    コーチが「○○さん」と呼んだ語を氏名の候補にする（一般語は除く）。
+    クライアント本人は自分を「○○さん」とは呼ばないので、クライアントの発言にも同じくらい
+    出てくる語は第三者の名前とみなして「○○さん」に、それ以外は「クライアントさん」にする。
+
+    拾えないもの: ひらがなだけの名前、「さん」を付けずに呼んだ名前、
+    話者の判定が逆になっている逐語録（コーチの発言がクライアント側に入っている場合）。
+    """
+    coach_counts: dict[str, int] = {}
+    client_counts: dict[str, int] = {}
+    for utt in utterances:
+        counts = coach_counts if utt.get("speaker") == "コーチ" else client_counts
+        for word in _NAME_BEFORE_SAN.findall(str(utt.get("text", ""))):
+            counts[word] = counts.get(word, 0) + 1
+
+    replacements = {}
+    for word, coach_count in coach_counts.items():
+        if _is_generic_before_san(word):
+            continue
+        is_third_party = client_counts.get(word, 0) >= coach_count
+        replacements[word] = OTHER_NAME_LABEL if is_third_party else CLIENT_NAME_LABEL
+    return replacements
+
+
+def redact_names(value, replacements: dict[str, str]):
+    """分析結果（入れ子の dict / list）のすべての文字列で、氏名を伏字に置き換える。
+
+    置き換えるのは敬称（さん・様・氏）の付いた形だけ。敬称なしの語まで置き換えると、
+    同じ字を含む別の言葉（例: 姓の「林」と「森林」）を壊してしまうため。
+    """
+    if not replacements:
+        return value
+    # 「山田太郎さん」と「太郎さん」の両方があるときに長いほうから置き換える
+    names = sorted(replacements, key=len, reverse=True)
+    pattern = re.compile("(" + "|".join(re.escape(n) for n in names) + ")(?:さん|様|氏)")
+
+    def walk(node):
+        if isinstance(node, str):
+            return pattern.sub(lambda m: replacements[m.group(1)], node)
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if isinstance(node, dict):
+            return {key: walk(item) for key, item in node.items()}
+        return node
+
+    return walk(value)
+
+
+# ---------------------------------------------------------------------------
 # メイン分析関数
 # ---------------------------------------------------------------------------
 def analyze_session(
@@ -740,6 +912,13 @@ def analyze_session(
             if attempt == MAX_ANALYSIS_ATTEMPTS:
                 raise RuntimeError("AIの分析結果を正しく受け取れませんでした。") from e
 
+    # 氏名の伏字（PDFにもDBにも、置き換えた後の結果だけが渡る）
+    name_replacements = find_name_replacements(utterances)
+    if name_replacements:
+        result = redact_names(result, name_replacements)
+        # 氏名そのものはログに残さない
+        logger.info(f"[analyzer] 氏名の伏字: 対象 {len(name_replacements)} 語")
+
     # -----------------------------------------------------------------------
     # マーカー充足率 → スコア の後処理（PCC/ACCとも同一構造なので共通）
     # -----------------------------------------------------------------------
@@ -780,18 +959,25 @@ def analyze_session(
         mcc_eval["axes"] = []
         mcc_eval["avg_score"] = None
         mcc_eval["is_mcc_eligible"] = False
-        mcc_eval["reason"] = "ACC評価モードのためMCC評価対象外"
-    elif pcc_fulfillment_rate >= 0.80 and mcc_axes:
-        mcc_scores = [a["score"] for a in mcc_axes if isinstance(a.get("score"), (int, float))]
-        mcc_avg = sum(mcc_scores) / len(mcc_scores) if mcc_scores else 0.0
-        mcc_eval["avg_score"] = round(mcc_avg, 2)
-        mcc_eval["is_mcc_eligible"] = mcc_avg >= 4.5
-    else:
+        mcc_eval["reason"] = "ACC評価モードではMCC質的評価を行いません"
+    elif pcc_fulfillment_rate < MCC_MIN_FULFILLMENT:
         # PCCマーカー充足率が低い場合はMCC評価対象外
         mcc_eval["axes"] = []
         mcc_eval["avg_score"] = None
         mcc_eval["is_mcc_eligible"] = False
-        mcc_eval["reason"] = f"PCCマーカー充足率 {pcc_fulfillment_rate:.0%}（MCC評価には80%以上必要）"
+        mcc_eval["reason"] = f"PCCマーカー充足率 {pcc_fulfillment_rate:.0%}。MCC質的評価は80%以上で行います"
+    else:
+        mcc_scores = [a["score"] for a in mcc_axes if isinstance(a.get("score"), (int, float))]
+        if mcc_scores:
+            mcc_avg = sum(mcc_scores) / len(mcc_scores)
+            mcc_eval["avg_score"] = round(mcc_avg, 2)
+            mcc_eval["is_mcc_eligible"] = mcc_avg >= MCC_THRESHOLD
+        else:
+            # 充足率は足りているが、AIがMCC質的評価を返さなかった。0点扱いにはしない
+            mcc_eval["axes"] = []
+            mcc_eval["avg_score"] = None
+            mcc_eval["is_mcc_eligible"] = False
+            mcc_eval["reason"] = "MCC質的評価の結果を得られませんでした"
 
     result["mcc_evaluation"] = mcc_eval
 

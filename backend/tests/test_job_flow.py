@@ -646,3 +646,39 @@ def test_processing_job_is_reported_with_stage(client, db):
     assert shown["job_id"] == str(job_id)
     assert (shown["status"], shown["stage"], shown["original_filename"]) == ("processing", "transcribing", "old.mp4")
     assert job_status(client, user, job_id)["stage"] == "transcribing"
+
+
+# ---------------------------------------------------------------------------
+# 前回分析の要約(差分コメント用)
+# ---------------------------------------------------------------------------
+
+def test_prev_summary_covers_only_the_last_analysis(client, db, pipeline):
+    """AIに渡す「前回」は直前の1件だけ。前々回との比較(前回の差分コメント)は渡さない"""
+    seen = []
+
+    def analyze(utterances, **kwargs):
+        prev_summary = kwargs.get("prev_summary")
+        seen.append(prev_summary)
+        result = {
+            "competencies": [{"id": 1, "name": "c1", "score": 4.0}],
+            "overall_summary": "ok",
+            "strengths_improvements": {
+                "strengths": [], "improvements": [f"改善指摘その{len(seen)}"], "overall_comment": "",
+            },
+        }
+        if prev_summary:
+            result["diff_comment"] = f"差分コメントその{len(seen)}"
+        return result
+
+    pipeline["analyze"] = analyze
+    user = register(client, credits=3)
+    for _ in range(3):
+        assert upload(client, user).status_code == 202
+
+    assert seen[0] is None
+    assert "改善指摘その1" in seen[1]
+    # 3回目に渡るのは2回目の要約だけ。1回目の指摘も、2回目の差分コメントも入らない
+    assert "改善指摘その2" in seen[2]
+    assert "改善指摘その1" not in seen[2] and "差分コメント" not in seen[2]
+    # 同じクライアントとは限らないことを伝える
+    assert "同じクライアントとのセッションとは限りません" in seen[2]

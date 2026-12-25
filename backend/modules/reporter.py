@@ -13,7 +13,7 @@ import matplotlib.font_manager as fm
 import numpy as np
 from fpdf import FPDF
 
-from modules.analyzer import get_qualification_statuses, COMP_NAMES
+from modules.analyzer import get_qualification_statuses, COMP_NAMES, PCC_MARKERS, ACC_MARKERS
 from modules.transcriber import format_timestamp
 
 # フォントファイルパス（IPA フォントを優先、なければプロジェクトルートの Meiryo を使用）
@@ -29,6 +29,72 @@ if Path(_IPA_REGULAR).exists():
 else:
     _FONT_REGULAR = _MEIRYO_REGULAR
     _FONT_BOLD = _MEIRYO_BOLD
+
+# 評価項目のID → 文言（「観察されなかった項目」に、何の項目かを添えるため）
+_MARKER_TEXTS: dict[str, str] = {
+    m["id"]: m["text"]
+    for markers_map in (PCC_MARKERS, ACC_MARKERS)
+    for markers in markers_map.values()
+    for m in markers
+}
+
+
+def _competency_evidence(comp: dict) -> tuple[list[str], list[tuple[str, str]]]:
+    """コンピテンシー1件から、(根拠となる発言, 観察されなかった項目と理由) を取り出す。
+
+    コンピテンシー1・2は quotes に引用を持つ。3〜8は quotes を持たず、
+    markers[].evidence に、観察された項目は発言の引用、観察されなかった項目は理由を持つ。
+    """
+    markers = [m for m in (comp.get("markers") or []) if isinstance(m, dict)]
+
+    quotes = [str(q) for q in (comp.get("quotes") or []) if q]
+    if not quotes:
+        quotes = [
+            f"［{m.get('id', '')}］{m['evidence']}"
+            for m in markers
+            if m.get("observed") and m.get("evidence")
+        ]
+
+    unobserved = []
+    for m in markers:
+        if m.get("observed"):
+            continue
+        marker_id = str(m.get("id", ""))
+        title = f"［{marker_id}］{_MARKER_TEXTS.get(marker_id, '')}".rstrip()
+        unobserved.append((title, str(m.get("evidence") or "")))
+    return quotes, unobserved
+
+
+# 行頭に置かない文字（句読点・閉じ括弧・長音・小書きの仮名など）と、行末に置かない文字（開き括弧）
+_NO_LINE_START = frozenset("、。，．・：；！？）」』】〕］｝〉》ー々ゝゞぁぃぅぇぉっゃゅょァィゥェォッャュョ,.!?:;)]}%％")
+_NO_LINE_END = frozenset("（「『【〔［｛〈《([{")
+
+
+def _is_ascii_word_char(ch: str) -> bool:
+    return "!" <= ch <= "~"
+
+
+def _break_units(text: str) -> list[str]:
+    """折り返してよい位置で文字列を区切る。
+
+    日本語は1文字ごとに折り返せる。ただし英数字の連なり(英単語・数値)の途中、
+    行頭に置かない文字の直前、行末に置かない文字の直後では折り返さない。
+    """
+    units: list[str] = []
+    for ch in text:
+        if units:
+            prev = units[-1][-1]
+            glued = (
+                (_is_ascii_word_char(ch) and _is_ascii_word_char(prev))
+                or ch in _NO_LINE_START
+                or prev in _NO_LINE_END
+            )
+            if glued:
+                units[-1] += ch
+                continue
+        units.append(ch)
+    return units
+
 
 # matplotlib 用フォント登録
 try:
@@ -84,6 +150,42 @@ class CoachingReportPDF(FPDF):
 
     def _set_font_bold(self, size=10):
         self.set_font("MeiryoBold", size=size)
+
+    def body_text(self, w, h, text, **kwargs):
+        """本文を左揃え・文字単位の折り返しで出す（multi_cell の代わりに使う）。
+
+        fpdf2 の multi_cell は両端揃え・単語単位の折り返しが既定。日本語の長文は空白が無く
+        1語として扱われるため、「  1. 」のような行頭の空白の位置で折り返されて番号だけが
+        前の行に残ったり、英数字まじりの行で字間が大きく開いたりする。
+        """
+        kwargs.setdefault("align", "L")
+        kwargs.setdefault("wrapmode", "CHAR")
+        cell_width = w if w else self.w - self.r_margin - self.x
+        text = self._break_lines(str(text), cell_width - 2 * self.c_margin)
+        return self.multi_cell(w, h, text, **kwargs)
+
+    def _break_lines(self, text: str, max_width: float) -> str:
+        """文字単位の折り返しだけでは防げない箇所に、先に改行を入れておく。
+
+        wrapmode="CHAR" は英単語の途中でも折り返し、行頭に「。」「、」が来ることもある。
+        現在のフォントで幅を測り、_break_units の区切りでだけ折り返すように改行を入れる。
+        1区切りが1行に収まらないとき(長いURLなど)は、multi_cell の文字単位の折り返しに任せる。
+        """
+        limit = max_width - 0.2  # multi_cell 側の計算との誤差で、もう一度折り返されないための余裕
+        lines: list[str] = []
+        for paragraph in text.split("\n"):
+            line, line_width = "", 0.0
+            for unit in _break_units(paragraph):
+                unit_width = self.get_string_width(unit)
+                if line and line_width + unit_width > limit:
+                    lines.append(line.rstrip(" "))
+                    unit = unit.lstrip(" ")
+                    line, line_width = unit, self.get_string_width(unit)
+                else:
+                    line += unit
+                    line_width += unit_width
+            lines.append(line)
+        return "\n".join(lines)
 
     def header(self):
         pass
@@ -156,7 +258,7 @@ class CoachingReportPDF(FPDF):
 
         self._set_font_regular(9)
         self.set_text_color(124, 58, 237)
-        self.multi_cell(w, 5, "※ この考察は通常分析には含まれない、ディープ分析だけの総合的な深掘りです。")
+        self.body_text(w, 5, "※ この考察は通常分析には含まれない、ディープ分析だけの総合的な深掘りです。")
         self.ln(3)
         self.set_draw_color(0, 0, 0)
 
@@ -169,7 +271,7 @@ class CoachingReportPDF(FPDF):
             self._set_font_regular(10)
             self.set_text_color(51, 51, 51)
             self.set_x(self.l_margin)
-            self.multi_cell(w, 6, core)
+            self.body_text(w, 6, core)
             self.ln(3)
 
         # 2. 重点テーマ
@@ -183,13 +285,13 @@ class CoachingReportPDF(FPDF):
                 self._set_font_bold(11)
                 self.set_text_color(91, 33, 182)
                 self.set_x(self.l_margin)
-                self.multi_cell(w, 8, "  " + theme["title"], fill=True)
+                self.body_text(w, 8, "  " + theme["title"], fill=True)
                 self.ln(1)
             if theme.get("detail"):
                 self._set_font_regular(10)
                 self.set_text_color(51, 51, 51)
                 self.set_x(self.l_margin)
-                self.multi_cell(w, 6, theme["detail"])
+                self.body_text(w, 6, theme["detail"])
             self.ln(3)
 
         # 3. 練習ステップ
@@ -202,7 +304,7 @@ class CoachingReportPDF(FPDF):
             self.set_text_color(51, 51, 51)
             for i, step in enumerate(steps, 1):
                 self.set_x(self.l_margin)
-                self.multi_cell(w, 6, f"  {i}. {step}")
+                self.body_text(w, 6, f"  {i}. {step}")
             self.ln(2)
 
         self.set_text_color(0, 0, 0)
@@ -240,11 +342,11 @@ class CoachingReportPDF(FPDF):
         self._set_font_bold(11)
         self.set_text_color(29, 122, 94)
         self.set_x(self.l_margin)
-        self.multi_cell(w, 8, f"  {title}", fill=True)
+        self.body_text(w, 8, f"  {title}", fill=True)
         self._set_font_regular(10)
         self.set_text_color(51, 51, 51)
         self.set_x(self.l_margin)
-        self.multi_cell(w, 6, diff_text, fill=True)
+        self.body_text(w, 6, diff_text, fill=True)
         self.ln(4)
         self.set_text_color(0, 0, 0)
 
@@ -294,16 +396,21 @@ class CoachingReportPDF(FPDF):
             self._set_font_regular(10)
             self.set_text_color(51, 51, 51)
             for qs in qualification_statuses:
-                line = f"{qs['icon']} {qs['name']}（参考基準スコア {qs['threshold']}）：{qs['label']}"
+                # 何と何を比べた判定かを添える（MCCは平均スコアではなくMCC質的評価で判定する）
+                basis = qs.get("basis") or f"参考基準スコア {qs['threshold']}"
+                if qs["status"] == "not_applicable":
+                    line = f"{qs['icon']} {qs['name']}：{qs['label']}（{basis}）"
+                else:
+                    line = f"{qs['icon']} {qs['name']}（{basis}）：{qs['label']}"
                 self.set_x(self.l_margin + 4)
-                self.cell(0, 7, line, new_x="LMARGIN", new_y="NEXT")
+                self.body_text(self.w - self.l_margin - self.r_margin - 4, 7, line)
 
             # 免責注釈
             self.ln(1)
             self._set_font_regular(8)
             self.set_text_color(120, 120, 120)
             self.set_x(self.l_margin + 4)
-            self.multi_cell(
+            self.body_text(
                 self.w - self.l_margin - self.r_margin - 4,
                 5,
                 "※ AIによる参考判定です。ICF公式審査の合否を保証するものではありません。",
@@ -314,7 +421,7 @@ class CoachingReportPDF(FPDF):
                 self._set_font_regular(9)
                 self.set_text_color(80, 80, 80)
                 self.set_x(self.l_margin + 4)
-                self.multi_cell(self.w - self.l_margin - self.r_margin - 4, 6, qualification_comment)
+                self.body_text(self.w - self.l_margin - self.r_margin - 4, 6, qualification_comment)
 
             self.set_text_color(0, 0, 0)
 
@@ -331,7 +438,7 @@ class CoachingReportPDF(FPDF):
         self.cell(0, 8, "全体総評", new_x="LEFT", new_y="NEXT")
         self.set_text_color(51, 51, 51)
         self._set_font_regular(10)
-        self.multi_cell(0, 6, overall_summary)
+        self.body_text(0, 6, overall_summary)
         self.ln(4)
         self.set_draw_color(0, 0, 0)
 
@@ -380,59 +487,81 @@ class CoachingReportPDF(FPDF):
             self._set_font_regular(10)
             self.set_x(self.l_margin)
             w = self.w - self.l_margin - self.r_margin
-            self.multi_cell(w, 6, comp["comment"])
+            self.body_text(w, 6, comp["comment"])
             self.ln(2)
 
-            # 根拠となる発言
-            self._set_font_bold(9)
-            self.set_text_color(74, 85, 104)
-            self.set_x(self.l_margin)
-            self.cell(w, 6, "根拠となる発言", new_x="LEFT", new_y="NEXT")
-            self._set_font_regular(9)
-            self.set_text_color(51, 51, 51)
-            for q in comp.get("quotes", []):
+            # 根拠となる発言（1・2は quotes、3〜8は観察された項目の evidence）
+            quotes, unobserved = _competency_evidence(comp)
+            if quotes:
+                self._set_font_bold(9)
+                self.set_text_color(74, 85, 104)
                 self.set_x(self.l_margin)
-                self.multi_cell(w, 5, "  " + q)
-            self.ln(2)
+                self.cell(w, 6, "根拠となる発言", new_x="LEFT", new_y="NEXT")
+                self._set_font_regular(9)
+                self.set_text_color(51, 51, 51)
+                for q in quotes:
+                    self.set_x(self.l_margin)
+                    self.body_text(w, 5, "  " + q)
+                self.ln(2)
+
+            # 観察されなかった項目と理由（スコアが下がった理由を確かめられるようにする）
+            if unobserved:
+                self._set_font_bold(9)
+                self.set_text_color(74, 85, 104)
+                self.set_x(self.l_margin)
+                self.cell(w, 6, "観察されなかった項目と理由", new_x="LEFT", new_y="NEXT")
+                self.set_text_color(51, 51, 51)
+                for title, reason in unobserved:
+                    self._set_font_regular(9)
+                    self.set_x(self.l_margin)
+                    self.body_text(w, 5, "  " + title)
+                    if reason:
+                        self.set_text_color(90, 90, 90)
+                        self.set_x(self.l_margin + 6)
+                        self.body_text(w - 6, 5, "理由：" + reason)
+                        self.set_text_color(51, 51, 51)
+                self.ln(2)
 
             # 改善提案
-            self._set_font_bold(9)
-            self.set_text_color(74, 85, 104)
-            self.set_x(self.l_margin)
-            self.cell(w, 6, "改善提案", new_x="LEFT", new_y="NEXT")
-            self._set_font_regular(9)
-            self.set_text_color(51, 51, 51)
-            for imp in comp.get("improvements", []):
+            improvements = comp.get("improvements") or []
+            if improvements:
+                self._set_font_bold(9)
+                self.set_text_color(74, 85, 104)
+                self.set_x(self.l_margin)
+                self.cell(w, 6, "改善提案", new_x="LEFT", new_y="NEXT")
+                self._set_font_regular(9)
+                self.set_text_color(51, 51, 51)
+            for imp in improvements:
                 self.set_x(self.l_margin)
                 if isinstance(imp, dict):
                     # 3層構造（v4以降）
                     self._set_font_bold(9)
                     self.set_text_color(45, 55, 72)
-                    self.multi_cell(w, 5, "  【改善提案】")
+                    self.body_text(w, 5, "  【改善提案】")
                     self._set_font_regular(9)
                     self.set_text_color(51, 51, 51)
                     self.set_x(self.l_margin)
-                    self.multi_cell(w, 5, "  " + imp.get("proposal", ""))
+                    self.body_text(w, 5, "  " + imp.get("proposal", ""))
                     self.set_x(self.l_margin)
                     self._set_font_bold(9)
                     self.set_text_color(45, 55, 72)
-                    self.multi_cell(w, 5, "  【メンター視点からの具体的アドバイス】")
+                    self.body_text(w, 5, "  【メンター視点からの具体的アドバイス】")
                     self._set_font_regular(9)
                     self.set_text_color(51, 51, 51)
                     self.set_x(self.l_margin)
-                    self.multi_cell(w, 5, "  " + imp.get("mentor_advice", ""))
+                    self.body_text(w, 5, "  " + imp.get("mentor_advice", ""))
                     self.set_x(self.l_margin)
                     self._set_font_bold(9)
                     self.set_text_color(45, 55, 72)
-                    self.multi_cell(w, 5, "  【次のセッションで試せること】")
+                    self.body_text(w, 5, "  【次のセッションで試せること】")
                     self._set_font_regular(9)
                     self.set_text_color(51, 51, 51)
                     self.set_x(self.l_margin)
-                    self.multi_cell(w, 5, "  " + imp.get("next_action", ""))
+                    self.body_text(w, 5, "  " + imp.get("next_action", ""))
                     self.ln(2)
                 else:
                     # 旧形式（後方互換）
-                    self.multi_cell(w, 5, "  " + imp)
+                    self.body_text(w, 5, "  " + imp)
 
             self.ln(6)
 
@@ -458,7 +587,7 @@ class CoachingReportPDF(FPDF):
         self.set_text_color(51, 51, 51)
         for item in strengths_improvements.get("strengths", []):
             self.set_x(self.l_margin)
-            self.multi_cell(w, 6, f"・{item}")
+            self.body_text(w, 6, f"・{item}")
         self.ln(4)
 
         # 改善点
@@ -469,7 +598,7 @@ class CoachingReportPDF(FPDF):
         self.set_text_color(51, 51, 51)
         for item in strengths_improvements.get("improvements", []):
             self.set_x(self.l_margin)
-            self.multi_cell(w, 6, f"・{item}")
+            self.body_text(w, 6, f"・{item}")
         self.ln(4)
 
         # 総合コメント
@@ -479,7 +608,7 @@ class CoachingReportPDF(FPDF):
         self._set_font_regular(10)
         self.set_text_color(51, 51, 51)
         self.set_x(self.l_margin)
-        self.multi_cell(w, 6, strengths_improvements.get("overall_comment", ""))
+        self.body_text(w, 6, strengths_improvements.get("overall_comment", ""))
         self.set_text_color(0, 0, 0)
 
     def transcript_section(self, utterances: list[dict]):
@@ -502,7 +631,7 @@ class CoachingReportPDF(FPDF):
                 self.set_fill_color(254, 249, 231)
 
             line = f"[{ts}] {speaker}: {utt['text']}"
-            self.multi_cell(0, 4, line, fill=True)
+            self.body_text(0, 4, line, fill=True)
             self.ln(1)
 
 
@@ -534,10 +663,13 @@ def generate_report(
     competencies = analysis["competencies"]
     raw_avg = sum(c["score"] for c in competencies) / len(competencies)
     avg_score = math.floor(raw_avg * 10 + 0.5) / 10  # 四捨五入（JS toFixed(1) と同じ挙動）
+    # MCCは analyzer が mcc_evaluation.avg_score に入れたMCC質的評価の平均で判定する
+    mcc_eval = analysis.get("mcc_evaluation") or {}
     qualification_statuses = get_qualification_statuses(
         avg_score,
         analysis.get("pcc_fulfillment_rate", 0.0),
-        analysis.get("mcc_avg_score"),
+        mcc_eval.get("avg_score"),
+        mcc_reason=mcc_eval.get("reason"),
     )
 
     chart_png = _generate_radar_chart_png(competencies)
@@ -771,7 +903,7 @@ def generate_growth_report(
             pdf._set_font_regular(10)
             pdf.set_text_color(51, 51, 51)
             pdf.set_x(pdf.l_margin)
-            pdf.multi_cell(w, 6, str(text))
+            pdf.body_text(w, 6, str(text))
             pdf.ln(3)
         pdf.set_text_color(0, 0, 0)
 
