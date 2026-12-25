@@ -20,6 +20,14 @@ export function visibleChangelog(met: Record<ChangeCondition, boolean>): ChangeE
 
 export const changelog: ChangeEntry[] = [
   {
+    date: '2026-12-25',
+    changes: [
+      { type: 'fix', text: 'PDFレポートのMCC参考水準が、正しく表示されない不具合を修正（今後の分析から反映されます）' },
+      { type: 'fix', text: 'PDFレポートのコンピテンシー3〜8で「根拠となる発言」が空欄になる不具合を修正。観察されなかった項目と、その理由も表示するように変更（今後の分析から反映されます）' },
+      { type: 'fix', text: 'PDFレポートで、番号だけが行の端に離れて表示される・字間が大きく開くなど、文章の折り返しの乱れを修正' },
+    ],
+  },
+  {
     // 発売日。価格の切り替え・パスの発売が済むまで、それぞれの行は出ない(when)。
     // 発売日が変わったら date を直すこと
     date: '2026-12-03',

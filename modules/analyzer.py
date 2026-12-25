@@ -168,33 +168,63 @@ def fulfillment_to_score(rate: float) -> int:
 # ---------------------------------------------------------------------------
 # ICF資格合格可能性判定
 # ---------------------------------------------------------------------------
-def get_qualification_statuses(avg_score: float, pcc_fulfillment_rate: float, mcc_avg_score: float | None) -> list[dict]:
+MCC_THRESHOLD = 4.5
+MCC_MIN_FULFILLMENT = 0.80
+
+
+def _format_score(value: float) -> str:
+    """スコアを小数1桁で表す。1桁に丸めると基準との大小が変わって見える値は2桁で出す。"""
+    return f"{value:.1f}" if abs(round(value, 1) - value) < 1e-9 else f"{value:.2f}"
+
+
+def get_qualification_statuses(
+    avg_score: float,
+    pcc_fulfillment_rate: float,
+    mcc_avg_score: float | None,
+    mcc_reason: str | None = None,
+) -> list[dict]:
+    """ACC / PCC / MCC の参考水準の判定を返す。
+
+    ACC・PCC は平均スコアを基準と比べる。MCC は平均スコアではなく、MCC質的評価の平均
+    (analysis["mcc_evaluation"]["avg_score"])を基準と比べる。
+    MCC質的評価が無いとき(充足率80%未満、ACC評価モードなど)は「要練習」ではなく
+    「判定対象外」(status="not_applicable")にして、理由を basis に入れる。
+
+    basis は「何と何を比べたか」の表示用の文字列。
+    """
     thresholds = {"ACC": 3.0, "PCC": 3.8}
     result = []
 
-    for name, threshold in thresholds.items():
-        diff = threshold - avg_score
+    def judge(diff: float) -> tuple[str, str, str]:
         if diff <= 0:
-            status, label, icon = "pass", "参考水準を満たしています", "◎"
-        elif diff <= 0.5:
-            status, label, icon = "close", "あと少し", "△"
-        else:
-            status, label, icon = "needs_work", "要練習", "×"
-        result.append({"name": name, "threshold": threshold, "status": status, "label": label, "icon": icon, "avg_score": avg_score})
+            return "pass", "参考水準を満たしています", "◎"
+        if diff <= 0.5:
+            return "close", "あと少し", "△"
+        return "needs_work", "要練習", "×"
+
+    for name, threshold in thresholds.items():
+        status, label, icon = judge(threshold - avg_score)
+        result.append({
+            "name": name, "threshold": threshold, "status": status, "label": label, "icon": icon,
+            "avg_score": avg_score, "basis": f"参考基準スコア {threshold}",
+        })
 
     # MCC: PCCマーカー充足率 >= 80% かつ MCC質的評価平均 >= 4.5
-    mcc_display_score = mcc_avg_score if mcc_avg_score is not None else avg_score
-    if pcc_fulfillment_rate >= 0.80 and mcc_avg_score is not None:
-        diff = 4.5 - mcc_avg_score
-        if diff <= 0:
-            status, label, icon = "pass", "参考水準を満たしています", "◎"
-        elif diff <= 0.5:
-            status, label, icon = "close", "あと少し", "△"
-        else:
-            status, label, icon = "needs_work", "要練習", "×"
+    if pcc_fulfillment_rate >= MCC_MIN_FULFILLMENT and mcc_avg_score is not None:
+        status, label, icon = judge(MCC_THRESHOLD - mcc_avg_score)
+        basis = f"MCC質的評価 {_format_score(mcc_avg_score)} / 基準 {MCC_THRESHOLD}"
     else:
-        status, label, icon = "needs_work", "要練習", "×"
-    result.append({"name": "MCC", "threshold": 4.5, "status": status, "label": label, "icon": icon, "avg_score": mcc_display_score})
+        status, label, icon = "not_applicable", "判定対象外", "－"
+        if mcc_reason:
+            basis = mcc_reason
+        elif pcc_fulfillment_rate < MCC_MIN_FULFILLMENT:
+            basis = f"PCCマーカー充足率 {pcc_fulfillment_rate:.0%}。MCC質的評価は80%以上で行います"
+        else:
+            basis = "MCC質的評価の結果がありません"
+    result.append({
+        "name": "MCC", "threshold": MCC_THRESHOLD, "status": status, "label": label, "icon": icon,
+        "avg_score": mcc_avg_score, "basis": basis,
+    })
 
     return result
 
@@ -780,18 +810,25 @@ def analyze_session(
         mcc_eval["axes"] = []
         mcc_eval["avg_score"] = None
         mcc_eval["is_mcc_eligible"] = False
-        mcc_eval["reason"] = "ACC評価モードのためMCC評価対象外"
-    elif pcc_fulfillment_rate >= 0.80 and mcc_axes:
-        mcc_scores = [a["score"] for a in mcc_axes if isinstance(a.get("score"), (int, float))]
-        mcc_avg = sum(mcc_scores) / len(mcc_scores) if mcc_scores else 0.0
-        mcc_eval["avg_score"] = round(mcc_avg, 2)
-        mcc_eval["is_mcc_eligible"] = mcc_avg >= 4.5
-    else:
+        mcc_eval["reason"] = "ACC評価モードではMCC質的評価を行いません"
+    elif pcc_fulfillment_rate < MCC_MIN_FULFILLMENT:
         # PCCマーカー充足率が低い場合はMCC評価対象外
         mcc_eval["axes"] = []
         mcc_eval["avg_score"] = None
         mcc_eval["is_mcc_eligible"] = False
-        mcc_eval["reason"] = f"PCCマーカー充足率 {pcc_fulfillment_rate:.0%}（MCC評価には80%以上必要）"
+        mcc_eval["reason"] = f"PCCマーカー充足率 {pcc_fulfillment_rate:.0%}。MCC質的評価は80%以上で行います"
+    else:
+        mcc_scores = [a["score"] for a in mcc_axes if isinstance(a.get("score"), (int, float))]
+        if mcc_scores:
+            mcc_avg = sum(mcc_scores) / len(mcc_scores)
+            mcc_eval["avg_score"] = round(mcc_avg, 2)
+            mcc_eval["is_mcc_eligible"] = mcc_avg >= MCC_THRESHOLD
+        else:
+            # 充足率は足りているが、AIがMCC質的評価を返さなかった。0点扱いにはしない
+            mcc_eval["axes"] = []
+            mcc_eval["avg_score"] = None
+            mcc_eval["is_mcc_eligible"] = False
+            mcc_eval["reason"] = "MCC質的評価の結果を得られませんでした"
 
     result["mcc_evaluation"] = mcc_eval
 
